@@ -768,6 +768,11 @@ const COLS={
 };
 
 function escopo(){ return +document.getElementById('fPP').value; }
+/* conta documentos (pedido ou solicitação), não itens: a mesma chave filial+número
+   junta todos os itens de um documento */
+const nDocs = (rows, chave) => new Set(rows.map(chave)).size;
+const chavePC = r => r.filial + '|' + r.pedido;
+const chaveSC = r => r.filial + '|' + r.sc;
 function nopp(r){ const e = escopo(); return e === 0 || (r.pp >= e && r.ppq > 0); }
 function baseRows(){
   const min = +document.getElementById('fSit').value;
@@ -979,8 +984,8 @@ function alternarFiltros(){
 }
 
 function contadores(){
-  document.getElementById('c-pc').textContent = PC.filter(nopp).length.toLocaleString('pt-BR');
-  document.getElementById('c-sc').textContent = SC.filter(nopp).length.toLocaleString('pt-BR');
+  document.getElementById('c-pc').textContent = nDocs(PC.filter(nopp), chavePC).toLocaleString('pt-BR');
+  document.getElementById('c-sc').textContent = nDocs(SC.filter(nopp), chaveSC).toLocaleString('pt-BR');
   document.getElementById('c-rp').textContent = REP.length.toLocaleString('pt-BR');
 }
 function render(){
@@ -1004,7 +1009,9 @@ function render(){
     tb.innerHTML = '';
     pintarMais(LOTE_INICIAL);
   }
-  document.getElementById('cnt').textContent = rows.length.toLocaleString('pt-BR') + ' itens listados' +
+  document.getElementById('cnt').textContent = (tab==='rp' ? '' :
+      nDocs(rows, tab==='sc' ? chaveSC : chavePC).toLocaleString('pt-BR') + (tab==='sc' ? ' solicitações, ' : ' pedidos, ')) +
+    rows.length.toLocaleString('pt-BR') + ' itens listados' +
     (buscaAproximada ? ' — nada igual ao que você digitou, estes são os parecidos' : '');
   if(tab==='rp'){
     document.getElementById('tot').textContent =
@@ -1070,7 +1077,10 @@ function linha(r,cols){
 }
 
 function renderHero(rows){
-  document.getElementById('heroN').textContent = rows.length.toLocaleString('pt-BR');
+  /* pedidos e solicitações contam documentos; reposição continua contando itens */
+  const conta = lista => tab==='rp' ? lista.length
+    : nDocs(lista, tab==='sc' ? chaveSC : chavePC);
+  document.getElementById('heroN').textContent = conta(rows).toLocaleString('pt-BR');
   if(tab==='rp'){
     document.getElementById('heroCap').textContent = 'itens abaixo do ponto de pedido';
     const sem = rows.filter(r=>r.risco>=2).length, zero = rows.filter(r=>r.risco===3).length;
@@ -1078,17 +1088,17 @@ function renderHero(rows){
       ? `<b>${sem}</b> sem pedido nem solicitação, sendo ${zero} com saldo zerado.`
       : 'Todos já têm reposição em andamento.';
   } else if(tab==='sc'){
-    document.getElementById('heroCap').textContent = 'itens de solicitação sem pedido gerado';
-    const p30 = rows.filter(r=>r.idade>30).length, p90 = rows.filter(r=>r.idade>90).length;
+    document.getElementById('heroCap').textContent = 'solicitações de compra sem pedido gerado';
+    const p30 = conta(rows.filter(r=>r.idade>30)), p90 = conta(rows.filter(r=>r.idade>90));
     document.getElementById('heroV').innerHTML = p30
-      ? `<b>${p30}</b> parados há mais de 30 dias, sendo ${p90} há mais de 90.`
-      : 'Nenhum parado há mais de 30 dias.';
+      ? `<b>${p30}</b> paradas há mais de 30 dias, sendo ${p90} há mais de 90. ${rows.length.toLocaleString('pt-BR')} itens no total.`
+      : 'Nenhuma parada há mais de 30 dias.';
   } else {
     const venc = rows.filter(r=>r.atraso>0);
     const v = venc.reduce((s,r)=>s+r.valor,0);
-    document.getElementById('heroCap').textContent = 'itens de pedido em aberto';
+    document.getElementById('heroCap').textContent = 'pedidos de compra em aberto';
     document.getElementById('heroV').innerHTML = venc.length
-      ? `<b>${venc.length}</b> com entrega vencida, ${mf.format(v)} em ${new Set(venc.map(r=>r.filial+r.pedido)).size} pedidos.`
+      ? `<b>${conta(venc)}</b> com entrega vencida, ${mf.format(v)} em ${venc.length.toLocaleString('pt-BR')} itens.`
       : 'Nenhuma entrega vencida no filtro atual.';
   }
   // faixas calculadas sobre a base sem o filtro de faixa
@@ -1099,14 +1109,14 @@ function renderHero(rows){
   /* a mesma distribuição vira uma fita fina no alto da janela */
   const fita = document.getElementById('fita');
   if(fita) fita.innerHTML = faixas().map(f=>{
-    const n = all.filter(r=>{const d=vf(r);return d>=f.min&&d<=f.max;}).length;
+    const n = conta(all.filter(r=>{const d=vf(r);return d>=f.min&&d<=f.max;}));
     return `<i style="background:${f.c};flex:${n} 1 0"></i>`;
   }).join('');
 
   const stripEl = document.getElementById('strip');
   stripEl.classList.toggle('filtrando', sel.size>0);
   stripEl.innerHTML = faixas().map(f=>{
-    const n = all.filter(r=>{const d=vf(r);return d>=f.min&&d<=f.max;}).length;
+    const n = conta(all.filter(r=>{const d=vf(r);return d>=f.min&&d<=f.max;}));
     return `<button class="seg ${n?'':'z'}" style="background:${f.c}" aria-pressed="${sel.has(f.k)}"
       onclick="toggleFaixa('${f.k}')"><span class="n">${n}</span><span class="l">${f.l}</span></button>`;
   }).join('');
@@ -1802,7 +1812,7 @@ async function compartilhar(){
 const INTERVALO_BASE = 5*1000;          // confere a base de 5 em 5 segundos
 const INTERVALO_APP = 60*1000;          // a versão do app, de minuto em minuto
 let ultimoApp = 0;
-const VERSAO_APP = 'app 16/11/2026';
+const VERSAO_APP = 'app 08/12/2026';
 let marcaBase = null, checando = false;
 /* enquanto houver base importada à mão nesta tela, a troca automática não entra em
    cima dela: senão a importação some sozinha segundos depois, sem explicação */
