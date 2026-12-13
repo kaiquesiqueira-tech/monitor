@@ -773,6 +773,28 @@ function escopo(){ return +document.getElementById('fPP').value; }
 const nDocs = (rows, chave) => new Set(rows.map(chave)).size;
 const chavePC = r => r.filial + '|' + r.pedido;
 const chaveSC = r => r.filial + '|' + r.sc;
+/* Nas faixas, cada pedido (ou solicitação) entra uma vez só: na faixa do seu item mais
+   atrasado (ou mais antigo), olhando só os itens que passaram nos outros filtros. Antes,
+   um pedido com itens em faixas diferentes era contado em todas elas, e a soma das
+   faixas passava do total quando se filtrava comprador, fornecedor, grupo etc. */
+const chaveDoc = r => tab==='sc' ? chaveSC(r) : chavePC(r);
+function piorPorDoc(rows){
+  const m = new Map();
+  rows.forEach(r => { const k = chaveDoc(r), v = vf(r); if(!m.has(k) || v > m.get(k)) m.set(k, v); });
+  return m;
+}
+/* valor que posiciona a linha nas faixas: o do documento inteiro em pedidos e
+   solicitações, o do próprio item na reposição */
+function valoresDeFaixa(rows){
+  if(tab==='rp') return rows.map(vf);
+  return [...piorPorDoc(rows).values()];
+}
+function soDasFaixas(rows){
+  if(!sel.size) return rows;
+  if(tab==='rp') return rows.filter(r => sel.has(faixa(vf(r)).k));
+  const pior = piorPorDoc(rows);
+  return rows.filter(r => sel.has(faixa(pior.get(chaveDoc(r))).k));
+}
 function nopp(r){ const e = escopo(); return e === 0 || (r.pp >= e && r.ppq > 0); }
 function baseRows(){
   const min = +document.getElementById('fSit').value;
@@ -885,28 +907,29 @@ function filtrar(rows){
   const temConta = (set, val) => val ? set.has(val) : set.has(SEM_PREENCHER);
   const ehPC = tab === 'pc';
   const base = rows.filter(r=>{
-    if(sel.size && !sel.has(faixa(vf(r)).k)) return false;
     if(fFil && !fFil.has(r.filial)) return false;
     if(fGru && !fGru.has(r.grupo)) return false;
     if(ehPC){ if(fCmp && !fCmp.has(r.comprador)) return false; if(fFor && !fFor.has(r.forn)) return false; }
-    if(fCC && !temConta(fCC, r.cc)) return false;
-    if(fCL && !temConta(fCL, r.classe)) return false;
+    if(tab !== 'rp'){
+      if(fCC && !temConta(fCC, r.cc)) return false;
+      if(fCL && !temConta(fCL, r.classe)) return false;
+    }
     if(fTP && !fTP.has(tipoDe(r))) return false;
     return true;
   });
 
   buscaAproximada = false;
-  if(!termos.length) return base;
+  if(!termos.length) return soDasFaixas(base);
 
   /* primeiro o que bate de verdade, em qualquer ordem */
   const exatos = base.filter(r => termos.every(x => casaTermo(r, x)));
-  if(exatos.length) return exatos;
+  if(exatos.length) return soDasFaixas(exatos);
 
   /* nada encontrado: aceita um errinho de digitação nas palavras */
   const parecidos = base.filter(r =>
     termos.every(x => casaTermo(r, x) || casaParecido(r, x)));
   buscaAproximada = parecidos.length > 0;
-  return parecidos;
+  return soDasFaixas(parecidos);
 }
 function ordenar(rows){
   const s=sort[tab];
@@ -1103,20 +1126,24 @@ function renderHero(rows){
   }
   // faixas calculadas sobre a base sem o filtro de faixa
   const all = filtrarSemFaixa();
+  const valores = valoresDeFaixa(all);
+  const naFaixa = f => valores.filter(d => d>=f.min && d<=f.max).length;
   document.getElementById('dica').textContent = tab==='rp'
     ? 'Cada faixa mostra se a falta já está coberta por pedido ou solicitação. Clique em uma ou mais faixas para filtrar a lista.'
-    : 'Cada faixa é um intervalo de atraso. Clique em uma ou mais faixas para filtrar a lista.';
+    : tab==='sc'
+    ? 'Cada faixa é um intervalo de tempo parado. A solicitação entra na faixa do seu item mais antigo, então a soma das faixas dá o total. Clique em uma ou mais para filtrar a lista.'
+    : 'Cada faixa é um intervalo de atraso. O pedido entra na faixa do seu item mais atrasado, então a soma das faixas dá o total. Clique em uma ou mais para filtrar a lista.';
   /* a mesma distribuição vira uma fita fina no alto da janela */
   const fita = document.getElementById('fita');
   if(fita) fita.innerHTML = faixas().map(f=>{
-    const n = conta(all.filter(r=>{const d=vf(r);return d>=f.min&&d<=f.max;}));
+    const n = naFaixa(f);
     return `<i style="background:${f.c};flex:${n} 1 0"></i>`;
   }).join('');
 
   const stripEl = document.getElementById('strip');
   stripEl.classList.toggle('filtrando', sel.size>0);
   stripEl.innerHTML = faixas().map(f=>{
-    const n = conta(all.filter(r=>{const d=vf(r);return d>=f.min&&d<=f.max;}));
+    const n = naFaixa(f);
     return `<button class="seg ${n?'':'z'}" style="background:${f.c}" aria-pressed="${sel.has(f.k)}"
       onclick="toggleFaixa('${f.k}')"><span class="n">${n}</span><span class="l">${f.l}</span></button>`;
   }).join('');
@@ -1130,8 +1157,8 @@ function renderTendencia(){
      inteira, como a tela mostra hoje. Misturar os dois criaria um degrau falso na curva. */
   const h = (window.HISTORICO || []).filter(r => r && r.v >= 2).slice(-40);
   const series = [
-    { k:'vencidos',  l:'pedidos vencidos',            c:'var(--s3)' },
-    { k:'paradas30', l:'solicitações paradas há +30 dias', c:'var(--s2)' },
+    { k:'vencidos',  l:'itens de pedido vencidos',            c:'var(--s3)' },
+    { k:'paradas30', l:'itens de solicitação parados há +30 dias', c:'var(--s2)' },
     { k:'abaixo_pp', l:'itens abaixo do ponto de pedido',  c:'var(--s1)' }
   ];
 
@@ -1323,7 +1350,8 @@ function limpar(){
   ['q','fFil','fGru','fCmp','fFor','fCC','fCL','fTP'].forEach(i=>document.getElementById(i).value='');
   popularContas();
   document.getElementById('fPP').value='0';
-  document.getElementById('fSit').value='-999999'; sel=new Set(); render();
+  const sit = document.getElementById('fSit'); sit.value = sit.options[0] ? sit.options[0].value : '';
+  sel=new Set(); render();
 }
 function opts(id,vals,label){
   const el = document.getElementById(id);
@@ -1713,7 +1741,7 @@ function resumoTexto(){
       L.push('• Solicitação ' + r.sc + ' — ' + r.emp + ' — ' + r.produto + ' — emissão ' + df(r.emissao));
       L.push('  ' + r.desc);
     });
-    if(rows.length>top.length) L.push('…e mais ' + (rows.length-top.length) + ' solicitações.');
+    if(rows.length>top.length) L.push('…e mais ' + (rows.length-top.length) + ' itens.');
   }
 
   let txt = L.join('\n');
@@ -1812,7 +1840,7 @@ async function compartilhar(){
 const INTERVALO_BASE = 5*1000;          // confere a base de 5 em 5 segundos
 const INTERVALO_APP = 60*1000;          // a versão do app, de minuto em minuto
 let ultimoApp = 0;
-const VERSAO_APP = 'app 08/12/2026';
+const VERSAO_APP = 'app 13/12/2026';
 let marcaBase = null, checando = false;
 /* enquanto houver base importada à mão nesta tela, a troca automática não entra em
    cima dela: senão a importação some sozinha segundos depois, sem explicação */
