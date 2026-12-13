@@ -66,6 +66,34 @@ def rodar(comando, silencioso=False):
     return resultado
 
 
+def ramo():
+    saida = rodar("git rev-parse --abbrev-ref HEAD", silencioso=True)
+    return (saida.stdout or "").strip() or "main"
+
+
+def juntar_com_github():
+    """Traz o que foi publicado por outro caminho (pelo próprio monitor, pelo site do
+    GitHub ou por outro computador) e junta com o que está aqui. Em caso de conflito
+    vale a versão daqui, que é a base mais nova, como no publicar.bat."""
+    if rodar("git fetch origin", silencioso=True).returncode != 0:
+        log("Sem acesso ao GitHub agora.")
+        return False
+    if rodar(f"git merge --no-edit -X ours origin/{ramo()}", silencioso=True).returncode != 0:
+        rodar("git merge --abort", silencioso=True)
+        log("Não consegui juntar com o que está no GitHub. Rode o publicar.bat uma vez nesta pasta.")
+        return False
+    return True
+
+
+def falta_enviar():
+    """Quantos commits daqui ainda não chegaram ao GitHub."""
+    saida = rodar(f"git rev-list --count origin/{ramo()}..HEAD", silencioso=True)
+    try:
+        return int((saida.stdout or "0").strip())
+    except ValueError:
+        return 1
+
+
 def publicar():
     log("Gerando o dados.js...")
     saida = rodar(f'"{sys.executable}" gerar_dados.py')
@@ -76,19 +104,27 @@ def publicar():
         return False
 
     rodar("git add -A", silencioso=True)
-    if rodar("git diff --cached --quiet", silencioso=True).returncode == 0:
+    if rodar("git diff --cached --quiet", silencioso=True).returncode != 0:
+        hoje = datetime.now().strftime("%d/%m/%Y %H:%M")
+        if rodar(f'git commit -m "atualiza base {hoje}"', silencioso=True).returncode != 0:
+            log("O commit falhou.")
+            return False
+
+    # junta antes de enviar: sem isso o GitHub recusa o envio sempre que alguém
+    # publicou por outro caminho, e a base fica presa aqui
+    if not juntar_com_github():
+        return False
+
+    if not falta_enviar():
         log("A base gerada é igual à publicada. Nada a enviar.")
         return True
 
-    hoje = datetime.now().strftime("%d/%m/%Y %H:%M")
-    if rodar(f'git commit -m "atualiza base {hoje}"', silencioso=True).returncode != 0:
-        log("O commit falhou.")
-        return False
-
     log("Enviando para o GitHub...")
     if rodar("git push", silencioso=True).returncode != 0:
-        log("O envio falhou. Vou tentar de novo na próxima mudança ou quando a rede voltar.")
-        return False
+        log("Envio recusado. Juntando de novo e tentando outra vez...")
+        if not juntar_com_github() or rodar("git push", silencioso=True).returncode != 0:
+            log("O envio falhou. Vou tentar de novo na próxima mudança ou quando a rede voltar.")
+            return False
 
     log("Publicado. Os aparelhos com o monitor aberto trocam de base em poucos minutos.")
     return True
