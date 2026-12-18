@@ -506,7 +506,7 @@ tbody tr:hover .sev{width:7px}
 <div class="filters" id="filters">
   <div class="linha1">
     <div class="f busca"><label for="q">Buscar</label>
-      <input type="search" id="q" placeholder="código, nº do pedido, palavra ou referência da descrição"></div>
+      <input type="search" id="q" name="busca-itens" autocomplete="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore placeholder="código, nº do pedido, palavra ou referência da descrição"></div>
     <div class="f"><label for="fFil">Filial</label><select id="fFil" multiple></select></div>
     <div class="f" id="wDias"><label for="fSit">Situação</label><select id="fSit"></select></div>
     <div class="f"><label>&nbsp;</label>
@@ -569,7 +569,7 @@ tbody tr:hover .sev{width:7px}
       <div class="pubgrid">
         <div class="f"><label for="gitDono">Dono do repositório</label><input type="text" id="gitDono" autocomplete="off"></div>
         <div class="f"><label for="gitRepo">Repositório</label><input type="text" id="gitRepo" autocomplete="off"></div>
-        <div class="f"><label for="tokenGit">Token</label><input type="password" id="tokenGit" placeholder="github_pat_…" autocomplete="off"></div>
+        <div class="f"><label for="tokenGit">Token</label><input type="password" id="tokenGit" name="token-github" placeholder="github_pat_…" autocomplete="new-password" data-lpignore="true" data-1p-ignore></div>
       </div>
       <label class="lembrar"><input type="checkbox" id="lembrarToken" checked> Lembrar o token neste aparelho</label>
       <p class="subcard" style="margin:10px 0 0">Para criar o token: github.com/settings/tokens, aba
@@ -1840,7 +1840,7 @@ async function compartilhar(){
 const INTERVALO_BASE = 5*1000;          // confere a base de 5 em 5 segundos
 const INTERVALO_APP = 60*1000;          // a versão do app, de minuto em minuto
 let ultimoApp = 0;
-const VERSAO_APP = 'app 13/12/2026';
+const VERSAO_APP = 'app 15/12/2026';
 let marcaBase = null, checando = false;
 /* enquanto houver base importada à mão nesta tela, a troca automática não entra em
    cima dela: senão a importação some sozinha segundos depois, sem explicação */
@@ -2888,6 +2888,21 @@ function popularContas(){
     });
   });
   setTab('pc');
+
+  /* O navegador às vezes preenche a busca sozinho com um "usuário" salvo junto
+     com o token do GitHub (o nome do repositório, "monitor"). Só vale o que a
+     pessoa digitou ou colou: qualquer outra coisa que aparecer ali é apagada. */
+  const busca = document.getElementById('q');
+  let buscaDigitada = false;
+  ['keydown','beforeinput','paste','drop'].forEach(ev =>
+    busca.addEventListener(ev, () => { buscaDigitada = true; }));
+  const tirarAutopreenchido = () => {
+    if(!buscaDigitada && busca.value){ busca.value = ''; sel = new Set(); render(); }
+  };
+  tirarAutopreenchido();
+  window.addEventListener('pageshow', tirarAutopreenchido);
+  [300, 1000, 2500].forEach(t => setTimeout(tirarAutopreenchido, t));
+
   ligarAtualizacao();
   notificarSeNovo();
   if('serviceWorker' in navigator && location.protocol==='https:'){
