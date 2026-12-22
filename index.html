@@ -546,7 +546,8 @@ tbody tr:hover .sev{width:7px}
     <h3>Atualizar a base pelos arquivos do Protheus</h3>
     <p class="impp">Escolha de uma vez todos os arquivos exportados. A leitura acontece neste
       aparelho, nada é enviado para a internet. Pedidos e solicitações são obrigatórios; os
-      demais, faltando, continuam valendo os que já estão publicados.</p>
+      demais, faltando, continuam valendo os que já estão publicados. Sem ponto de pedido, centro de custo
+      ou classe, itens que não estavam na base anterior podem ficar sem essa informação.</p>
     <div id="impAtual" class="st"></div>
     <label class="solta" for="arquivos">
       <input type="file" id="arquivos" multiple accept=".xlsx,.xlsm,.xls" onchange="escolherArquivos(this)">
@@ -586,11 +587,11 @@ tbody tr:hover .sev{width:7px}
 <div id="viewResumo" style="display:none">
   <div class="grid2">
     <div class="card"><h3>Fornecedores com mais valor vencido</h3><div class="rank" id="rForn"></div></div>
-    <div class="card"><h3>Compradores por itens vencidos</h3><div class="rank" id="rComp"></div></div>
+    <div class="card"><h3>Compradores por pedidos vencidos</h3><div class="rank" id="rComp"></div></div>
     <div class="card"><h3>Pedidos e solicitações em atraso por filial</h3><div class="leg"><span class="lp"></span>pedidos<span class="ls"></span>solicitações</div><div class="rank" id="rFil"></div></div>
     <div class="card"><h3>Grupos de produto mais críticos</h3><div class="leg"><span class="lp"></span>pedidos<span class="ls"></span>solicitações</div><div class="rank" id="rGru"></div></div>
-    <div class="card"><h3>Pedidos com mais itens vencidos</h3><div class="rank" id="rPed"></div></div>
-    <div class="card"><h3>Itens mais recorrentes na fila</h3><div class="rank" id="rProd"></div></div>
+    <div class="card"><h3>Pedidos vencidos há mais tempo</h3><div class="rank" id="rPed"></div></div>
+    <div class="card"><h3>Itens presentes em mais pedidos e solicitações</h3><div class="leg"><span class="lp"></span>pedidos<span class="ls"></span>solicitações</div><div class="rank" id="rProd"></div></div>
   </div>
   <h2 class="secao">Como está evoluindo</h2>
   <div id="tendencia"></div>
@@ -1013,8 +1014,13 @@ function contadores(){
 }
 function render(){
   contadores(); renderChips(); atualizarSino();
-  if(tab==='im'){ tab='pc'; renderHero(filtrar(baseRows())); tab='im'; return; }
-  if(tab==='rs'){ tab='pc'; renderHero(filtrar(baseRows())); tab='rs'; renderResumo(); return; }
+  if(tab==='im' || tab==='rs'){
+    /* aqui os filtros da lista ficam escondidos: o topo conta tudo, como os cartões */
+    const aba = tab, tudo = PC.filter(nopp);
+    tab = 'pc'; renderHero(soDasFaixas(tudo), tudo); tab = aba;
+    if(aba==='rs') renderResumo();
+    return;
+  }
   const rows = filtrar(baseRows());
   renderHero(rows);
   const cols=COLS[tab], s=sort[tab];
@@ -1099,7 +1105,7 @@ function linha(r,cols){
   return `<tr style="border-left-color:${f.c}" tabindex="0" onclick="abrir('${tab}',${r.i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();abrir('${tab}',${r.i})}"><td class="sev" style="background:${f.c}"></td>${cols.map(cel).join('')}</tr>`;
 }
 
-function renderHero(rows){
+function renderHero(rows, semFaixa){
   /* pedidos e solicitações contam documentos; reposição continua contando itens */
   const conta = lista => tab==='rp' ? lista.length
     : nDocs(lista, tab==='sc' ? chaveSC : chavePC);
@@ -1125,7 +1131,7 @@ function renderHero(rows){
       : 'Nenhuma entrega vencida no filtro atual.';
   }
   // faixas calculadas sobre a base sem o filtro de faixa
-  const all = filtrarSemFaixa();
+  const all = semFaixa || filtrarSemFaixa();
   const valores = valoresDeFaixa(all);
   const naFaixa = f => valores.filter(d => d>=f.min && d<=f.max).length;
   document.getElementById('dica').textContent = tab==='rp'
@@ -1155,11 +1161,12 @@ function renderTendencia(){
   const caixa = document.getElementById('tendencia');
   /* Retratos antigos contavam só itens com ponto de pedido; os novos contam a carteira
      inteira, como a tela mostra hoje. Misturar os dois criaria um degrau falso na curva. */
-  const h = (window.HISTORICO || []).filter(r => r && r.v >= 2).slice(-40);
+  /* a curva conta documentos; retratos sem essa contagem ficam de fora */
+  const h = (window.HISTORICO || []).filter(r => r && r.v >= 2 && r.ped_vencidos !== undefined).slice(-40);
   const series = [
-    { k:'vencidos',  l:'itens de pedido vencidos',            c:'var(--s3)' },
-    { k:'paradas30', l:'itens de solicitação parados há +30 dias', c:'var(--s2)' },
-    { k:'abaixo_pp', l:'itens abaixo do ponto de pedido',  c:'var(--s1)' }
+    { k:'ped_vencidos',  l:'pedidos com entrega vencida',          c:'var(--s3)' },
+    { k:'sol_paradas30', l:'solicitações paradas há +30 dias',     c:'var(--s2)' },
+    { k:'abaixo_pp',     l:'itens abaixo do ponto de pedido',      c:'var(--s1)' }
   ];
 
   /* um retrato só: mostra os números de hoje e explica que a curva aparece depois */
@@ -1228,14 +1235,16 @@ function renderTendencia(){
 /* Barras por mês de emissão, uma carta por filial. SVG puro: segue o tema e funciona sem rede. */
 const MES = ['jan','fev','mar','abr','mai','jun','jul','ago','set','out','nov','dez'];
 
-function porMes(linhas){
+/* conta documentos: cada pedido ou solicitação entra uma vez no mês da emissão */
+function porMes(linhas, chave){
   const m = new Map();
-  linhas.forEach(r => { const k = r.emissao.slice(0,7); m.set(k, (m.get(k)||0) + 1); });
-  return m;
+  linhas.forEach(r => { const k = r.emissao.slice(0,7); if(!m.has(k)) m.set(k, new Set()); m.get(k).add(chave(r)); });
+  return new Map([...m].map(([k, s]) => [k, s.size]));
 }
 
+const qtdDocs = (n, um, varios) => n + ' ' + (n === 1 ? um : varios);
 function cartaFilial(nome, pedidos, solicitacoes, larga){
-  const mp = porMes(pedidos), ms = porMes(solicitacoes);
+  const mp = porMes(pedidos, chavePC), ms = porMes(solicitacoes, chaveSC);
   const meses = [...new Set([...mp.keys(), ...ms.keys()])].sort().slice(larga ? -12 : -8);
   if(!meses.length) return '';
 
@@ -1267,7 +1276,7 @@ function cartaFilial(nome, pedidos, solicitacoes, larga){
   svg += '</svg>';
 
   return `<div class="card${larga ? ' larga' : ''}"><h3>${esc(nome)}</h3>
-    <p class="legf"><i class="p"></i>${pedidos.length} itens de pedido<i class="s"></i>${solicitacoes.length} de solicitação</p>
+    <p class="legf"><i class="p"></i>${qtdDocs(nDocs(pedidos, chavePC),'pedido','pedidos')}<i class="s"></i>${qtdDocs(nDocs(solicitacoes, chaveSC),'solicitação','solicitações')}</p>
     ${svg}</div>`;
 }
 
@@ -1276,7 +1285,7 @@ function graficosPorFilial(){
   if(!caixa) return;
   const pc = PC.filter(nopp), sc = SC.filter(nopp);
   const filiais = [...new Set([...pc, ...sc].map(r => r.emp))]
-    .sort((a, b) => pc.filter(r => r.emp === b).length - pc.filter(r => r.emp === a).length);
+    .sort((a, b) => nDocs(pc.filter(r => r.emp === b), chavePC) - nDocs(pc.filter(r => r.emp === a), chavePC));
   const cartas = [cartaFilial('Todas as filiais', pc, sc, true)].concat(
     filiais.map(f => cartaFilial(f, pc.filter(r => r.emp === f), sc.filter(r => r.emp === f)))
   ).filter(Boolean);
@@ -1289,13 +1298,19 @@ function renderResumo(){
   renderTendencia();
   graficosPorFilial();
   rank('rForn', agg(pc,'forn',r=>r.valor), mf.format);
-  rank('rComp', agg(pc,'comprador',()=>1), v=>v+' itens');
+  /* tudo contado por documento: um pedido com dez itens vencidos conta uma vez */
+  rank('rComp', aggDocs(pc,'comprador',chavePC), v=>v+(v===1?' pedido':' pedidos'));
   rank2('rFil', agg2(pc,sc,'emp'));
   rank2('rGru', agg2(pc,sc,'grupo'));
   const ped=new Map();
-  pc.forEach(r=>{const k=r.emp+' · pedido '+r.pedido;ped.set(k,(ped.get(k)||0)+1);});
-  rank('rPed', [...ped].sort((a,b)=>b[1]-a[1]).slice(0,8), v=>v+(v===1?' item':' itens'));
-  rank('rProd', agg(pc.concat(sc),'desc',()=>1), v=>v+' linhas');
+  pc.forEach(r=>{const k=r.emp+' · pedido '+r.pedido;ped.set(k,Math.max(ped.get(k)||0,r.atraso));});
+  rank('rPed', [...ped].sort((a,b)=>b[1]-a[1]).slice(0,8), v=>v+(v===1?' dia':' dias'));
+  rank2('rProd', agg2(pc,sc,'desc'));
+}
+function aggDocs(rows,key,chave){
+  const m=new Map();
+  rows.forEach(r=>{const k=r[key]||'—';if(!m.has(k))m.set(k,new Set());m.get(k).add(chave(r));});
+  return [...m].map(([k,s])=>[k,s.size]).sort((a,b)=>b[1]-a[1]).slice(0,8);
 }
 function agg2(pcRows,scRows,key){
   const m=new Map();
@@ -1472,16 +1487,22 @@ function montarPlanilha(tipo, rows, aba){
   const bytes = xlsx(aba || M.aba, M.cab, rows.map(M.lin), M.larg);
   return new Blob([bytes],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
 }
+/* data do aparelho: a universal já é a de amanhã depois das 21h */
+function diaLocal(){
+  const d = new Date(), z = n => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + z(d.getMonth()+1) + '-' + z(d.getDate());
+}
+const NOME_PLANILHA = { pc:'monitor_pedidos', sc:'monitor_solicitacoes', rp:'monitor_reposicao' };
 function salvarPlanilha(blob, nome){
   const a=document.createElement('a');
   a.href=URL.createObjectURL(blob);
-  a.download=nome+'_'+new Date().toISOString().slice(0,10)+'.xlsx';
+  a.download=nome+'_'+diaLocal()+'.xlsx';
   a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),1500);
 }
 function exportar(devolver){
   const blob = montarPlanilha(tab, ordenar(filtrar(baseRows())));
   if(devolver) return blob;
-  salvarPlanilha(blob, 'monitor_'+(tab==='pc'?'pedidos':tab==='sc'?'solicitacoes':'reposicao'));
+  salvarPlanilha(blob, NOME_PLANILHA[tab]);
 }
 
 /* ---------- gerador de xlsx (sem dependências) ---------- */
@@ -1563,7 +1584,10 @@ function abrir(t,i,voltando){
   const mesmoItem = x => x.produto===cod && x.filial.slice(0,2)===fl.slice(0,2);
   const peds=PC.filter(mesmoItem), sols=SC.filter(mesmoItem);
   const pAqui=DADOS.parm[fl+'|'+cod]||null;
-  const outra=Object.keys(DADOS.parm).find(k=>k.endsWith('|'+cod)&&k!==fl+'|'+cod);
+  /* sem cadastro aqui, vale o de maior ponto de pedido do mesmo grupo, como no gerador */
+  const outra=Object.keys(DADOS.parm)
+    .filter(k=>k.endsWith('|'+cod) && k!==fl+'|'+cod && k.slice(0,2)===fl.slice(0,2))
+    .reduce((m,k)=>!m || DADOS.parm[k][0]>DADOS.parm[m][0] ? k : m, '');
   const P=pAqui||(outra?DADOS.parm[outra]:null);
   const pc_= DADOS.parm_cols, g=(k)=>P?P[pc_.indexOf(k)]:0;
 
@@ -1610,7 +1634,7 @@ function abrir(t,i,voltando){
      'Enviar este item no WhatsApp</button></div>';
 
   /* parâmetros */
-  s+='<div class="dsec"><h3>Parâmetros de estoque'+(pAqui?'':' — cadastrados em outra filial')+'</h3>';
+  s+='<div class="dsec"><h3>Parâmetros de estoque'+(pAqui||!P?'':' — cadastrados em outra filial')+'</h3>';
   if(!P){
     s+='<div class="note">Este item não tem ponto de pedido cadastrado em nenhuma filial. Entrou na lista pelo filtro “Todos os itens”.</div>';
   } else {
@@ -1823,7 +1847,7 @@ async function compartilhar(){
     const rows = ordenar(filtrar(baseRows()));
     if(rows.length && navigator.canShare){
       const arquivo = new File([planilhaAtual()],
-        (tab==='pc'?'monitor_pedidos_':'monitor_solicitacoes_')+new Date().toISOString().slice(0,10)+'.xlsx',
+        NOME_PLANILHA[tab]+'_'+diaLocal()+'.xlsx',
         {type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
       if(navigator.canShare({files:[arquivo]})){
         await navigator.share({ files:[arquivo], text: texto, title: 'Monitor PC e SC' });
@@ -1840,8 +1864,8 @@ async function compartilhar(){
 const INTERVALO_BASE = 5*1000;          // confere a base de 5 em 5 segundos
 const INTERVALO_APP = 60*1000;          // a versão do app, de minuto em minuto
 let ultimoApp = 0;
-const VERSAO_APP = 'app 15/12/2026';
-let marcaBase = null, checando = false;
+const VERSAO_APP = 'app 22/12/2026';
+let marcaBase = null, checando = false, esperarBase = 0;
 /* enquanto houver base importada à mão nesta tela, a troca automática não entra em
    cima dela: senão a importação some sozinha segundos depois, sem explicação */
 let baseLocal = false, avisouPublicada = false;
@@ -1861,15 +1885,60 @@ async function marcaRemota(){
   return r.headers.get('etag') || r.headers.get('last-modified') || r.headers.get('content-length');
 }
 
-async function trocarPelaBaseNova(){
+/* Baixa a base publicada e troca na tela. Na primeira consulta a base aberta pode ser a
+   mesma (nada a fazer) ou uma guardada, mais velha. Devolve false se, durante o download,
+   a pessoa importou uma base: a importada continua na tela. */
+async function trocarPelaBaseNova(primeira){
   const r = await fetch('dados.js?v='+Date.now(), {cache:'no-store'});
+  if(!r.ok) throw new Error('base não baixada');
   const txt = await r.text();
   const novo = JSON.parse(txt.replace(/^\s*window\.DADOS\s*=\s*/,'').replace(/;\s*$/,''));
   if(!novo || !Array.isArray(novo.pc)) throw new Error('base inválida');
+  if(primeira && novo.gerado === DADOS.gerado && novo.hora === DADOS.hora) return !baseLocal;
+  let hist = null;
+  try{
+    const h = await fetch('historico.js?v='+Date.now(), {cache:'no-store'});
+    if(h.ok) hist = lerHistorico(await h.text());
+  }catch(e){ /* fica o histórico que já estava */ }
+  if(baseLocal) return false;
+  if(hist) window.HISTORICO = hist;
   DADOS = novo; window.DADOS = novo;
-  montar(); carimbo(); popularFiltros(); render();
+  aplicarBase();
   mostrarAviso('Base atualizada para '+df(novo.gerado)+'.');
   notificarSeNovo();
+  return true;
+}
+
+/* ---------- aplicar a base que está em DADOS ---------- */
+/* A ficha e a lista guardam a posição da linha, e a posição muda com a base. Por isso a
+   ficha aberta é reencontrada pelo documento; se ele saiu da base, a ficha fecha. */
+function acharDeNovo(a){
+  const igual = (...campos) => x => campos.every(c => x[c] === a.r[c]);
+  if(a.t === 'sc') return SC.find(igual('filial','sc','item','produto'));
+  if(a.t === 'rp') return REP.find(igual('filial','produto'));
+  const parecido = x => ['entrega','qtd','preco'].filter(c => x[c] === a.r[c]).length;
+  return PC.filter(igual('filial','pedido','produto'))      // o produto pode se repetir no pedido
+    .reduce((m, x) => !m || parecido(x) > parecido(m) ? x : m, undefined);
+}
+function aplicarBase(){
+  const aberta = document.getElementById('drawer').classList.contains('on') && fichaAtual;
+  const antes = aberta ? pilhaFicha.concat(fichaAtual).map(f => ({ t:f.t, r:fichaDe(f.t, f.i) })) : [];
+  montar(); carimbo(); popularFiltros(); render();
+  if(aberta){
+    const agora = antes.map(a => { const r = acharDeNovo(a); return r ? { t:a.t, i:r.i } : null; });
+    const atual = agora.pop();
+    pilhaFicha = agora.filter(Boolean);
+    if(atual) abrir(atual.t, atual.i, true); else fechar();
+  }
+  if(document.getElementById('painelAvisos').classList.contains('on')) renderAvisos();
+}
+
+/* app aberto de um dia para o outro: os atrasos passam a contar do dia novo */
+function virarDia(){
+  const d = new Date(); d.setHours(0,0,0,0);
+  if(document.hidden || +d === +hoje) return;
+  hoje.setTime(+d);
+  aplicarBase();
 }
 
 /* A mesma ideia vale para o próprio app: se o index.html mudou no servidor,
@@ -1883,7 +1952,7 @@ async function verificarApp(){
     if(marcaApp === null){ marcaApp = marca; return; }
     if(marca !== marcaApp){
       appDiferente++;
-      if(appDiferente >= 2){                       // confirma antes de recarregar
+      if(appDiferente >= 2 && !baseLocal){         // confirma antes; não apaga base importada
         try{ const ks = await caches.keys(); await Promise.all(ks.map(k => caches.delete(k))); }catch(e){}
         location.reload();
       }
@@ -1908,16 +1977,19 @@ async function verificarBase(){
   try{
     if(Date.now() - ultimoApp > INTERVALO_APP){ ultimoApp = Date.now(); verificarApp(); lerPulso(); }
     const marca = await marcaRemota();
-    if(marca){
-      if(marcaBase === null) marcaBase = marca;
-      else if(marca !== marcaBase){
+    if(marca && marca !== marcaBase){
+      const primeira = marcaBase === null;
+      if(baseLocal){
         marcaBase = marca;
-        if(baseLocal){
-          if(!avisouPublicada){
-            avisouPublicada = true;
-            mostrarAviso('Outra pessoa publicou uma base nova. A que você importou continua na tela; recarregue a página para ver a publicada.');
-          }
-        } else await trocarPelaBaseNova();
+        if(!primeira && !avisouPublicada){
+          avisouPublicada = true;
+          mostrarAviso('Outra pessoa publicou uma base nova. A que você importou continua na tela; recarregue a página para ver a publicada.');
+        }
+      } else if(Date.now() >= esperarBase){
+        /* a marca só vale depois da troca: se o download falhar, tenta de novo em 30 s */
+        esperarBase = Date.now() + 30000;
+        if(await trocarPelaBaseNova(primeira)) marcaBase = marca;
+        esperarBase = 0;
       }
     }
   }catch(e){ /* sem rede: segue com a base que já está carregada */ }
@@ -1928,8 +2000,9 @@ function ligarAtualizacao(){
   verificarBase();
   setInterval(carimboPulso, 30000);      // o "há X min" continua andando na tela
   setInterval(verificarBase, INTERVALO_BASE);
-  document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) verificarBase(); });
-  window.addEventListener('focus', verificarBase);
+  setInterval(virarDia, 30000);
+  document.addEventListener('visibilitychange', ()=>{ if(!document.hidden){ virarDia(); verificarBase(); } });
+  window.addEventListener('focus', ()=>{ virarDia(); verificarBase(); });
 }
 
 /* ====================== IMPORTAR BASE PELO PRÓPRIO APP ======================
@@ -2285,11 +2358,15 @@ async function converterArquivos(arquivos, aviso){
     if(!descFilial[r[0]+'|'+r[4]]) descFilial[r[0]+'|'+r[4]] = r[5];
     if(!descGrupo[grupoDe(r[0])+'|'+r[4]]) descGrupo[grupoDe(r[0])+'|'+r[4]] = r[5]; });
 
+  /* descrição que a Reposição já mostrava, para quando os cadastros não são enviados */
+  const descAnterior = {};
+  (DADOS.rep || []).forEach(r => { if(r[3] && r[3] !== 'Sem descrição no cadastro') descAnterior[r[0]+'|'+r[2]] = r[3]; });
+
   const rep = [];
   Object.entries(parm).forEach(([k, v]) => {
     if(!(v[0] > 0 && v[10] !== null && v[10] !== undefined && v[10] < v[0])) return;
     const [fil, cod] = k.split('|');
-    const desc = descSB2[k] || descSB1[grupoDe(fil)+'|'+cod] || descFilial[k]
+    const desc = descSB2[k] || descSB1[grupoDe(fil)+'|'+cod] || descAnterior[k] || descFilial[k]
               || descGrupo[grupoDe(fil)+'|'+cod] || 'Sem descrição no cadastro';
     rep.push([fil, nomes[fil] || fil, cod, desc, v[0], v[1], v[10]]);
   });
@@ -2345,7 +2422,9 @@ function escolherArquivos(input){
     const obrigatorio = r.chave === 'pc' || r.chave === 'sc';
     const estado = nomes ? 'ok' : (obrigatorio ? 'falta' : 'vazio');
     const marca = nomes ? '✓' : (obrigatorio ? '!' : '–');
-    const texto = nomes || (obrigatorio ? 'obrigatório' : 'opcional, mantém o que já está publicado');
+    const texto = nomes || (obrigatorio ? 'obrigatório' : ['pp','centro','classe'].includes(r.chave)
+      ? 'opcional, mantém o que já está publicado; item novo pode ficar sem essa informação'
+      : 'opcional, mantém o que já está publicado');
     return `<li class="${estado}"><span class="marca">${marca}</span>
       <span><b>${r.rotulo}</b><span class="code">${esc(texto)}</span></span></li>`;
   }).join('');
@@ -2379,8 +2458,7 @@ async function processarArquivos(){
     DADOS = nova; window.DADOS = nova;
     baseImportada = nova;
     baseLocal = true; avisouPublicada = false;
-    PC.length = 0; SC.length = 0;
-    montar(); carimbo(); popularFiltros(); render();
+    aplicarBase();
 
     const venc = PC.filter(r => r.atraso > 0).length;
     const par30 = SC.filter(r => r.idade > 30).length;
@@ -2471,23 +2549,59 @@ async function chamarGitHub(caminho, opcoes, token){
   return r;
 }
 
-async function enviarArquivo(dono, nome, arquivo, conteudo, token, mensagem){
+/* shaLido: versão do arquivo que já foi lida antes; sem ela, consulta aqui */
+async function enviarArquivo(dono, nome, arquivo, conteudo, token, mensagem, shaLido){
   const caminho = `/repos/${dono}/${nome}/contents/${arquivo}`;
-  let sha = null;
-  const atual = await fetch('https://api.github.com' + caminho + '?ref=HEAD', {
-    headers:{ 'Authorization':'Bearer ' + token, 'Accept':'application/vnd.github+json' } });
-  if(atual.ok) sha = (await atual.json()).sha;
+  let sha = shaLido || null;
+  if(shaLido === undefined){
+    const atual = await fetch('https://api.github.com' + caminho + '?ref=HEAD', { cache:'no-store',
+      headers:{ 'Authorization':'Bearer ' + token, 'Accept':'application/vnd.github+json' } });
+    if(atual.ok) sha = (await atual.json()).sha;
+  }
 
   const r = await chamarGitHub(caminho, {
     method:'PUT',
     body: JSON.stringify({ message: mensagem, content: base64De(conteudo), ...(sha ? {sha} : {}) })
   }, token);
-  if(r.status === 409) throw new Error('alguém publicou ao mesmo tempo; tente de novo');
+  if(r.status === 409) throw Object.assign(new Error('alguém publicou ao mesmo tempo; tente de novo'), { conflito:true });
   return true;
 }
 
-/* retrato do dia, no mesmo formato do gerador */
-function historicoAtualizado(){
+/* o histórico que está no GitHub agora, com a versão dele. Sem conseguir ler, dá erro:
+   publicar por cima às cegas apagaria os dias que este aparelho não conhece */
+async function lerHistoricoPublicado(dono, nome, token){
+  const r = await fetch(`https://api.github.com/repos/${dono}/${nome}/contents/historico.js?ref=HEAD`, { cache:'no-store',
+    headers:{ 'Authorization':'Bearer ' + token, 'Accept':'application/vnd.github+json' } });
+  if(r.status === 404) return { sha:null, dias:[] };
+  if(r.status === 401) throw new Error('token recusado: confira se copiou inteiro e se ainda é válido');
+  if(!r.ok) throw new Error('não consegui ler o histórico publicado (o GitHub respondeu ' + r.status + ')');
+  const arq = await r.json();
+  try{
+    const bruto = atob(String(arq.content || '').replace(/\s/g, ''));
+    const texto = new TextDecoder().decode(Uint8Array.from(bruto, c => c.charCodeAt(0)));
+    return { sha: arq.sha, dias: lerHistorico(texto) };
+  }catch(e){ throw new Error('o histórico publicado está ilegível'); }
+}
+function lerHistorico(texto){
+  const lista = JSON.parse(texto.slice(texto.indexOf('=') + 1).trim().replace(/;$/, ''));
+  if(!Array.isArray(lista)) throw new Error('histórico inválido');
+  return lista;
+}
+
+/* une por dia, sem perder nenhum. No mesmo dia vale, nesta ordem: o retrato marcado como
+   removido, o que tem a contagem por documento e o que já está publicado */
+function unirHistorico(publicado, daqui){
+  const peso = r => (r.removido === true ? 2 : 0) + ('ped_vencidos' in r ? 1 : 0);
+  const m = new Map();
+  daqui.concat(publicado).forEach(r => {
+    if(!r || !r.data) return;
+    if(!m.has(r.data) || peso(r) >= peso(m.get(r.data))) m.set(r.data, r);
+  });
+  return m;
+}
+
+/* retrato do dia, no mesmo formato do gerador, junto com os dias já publicados */
+function historicoAtualizado(publicado){
   const hoje = DADOS.gerado;
   const venc = PC.filter(r => r.atraso > 0);
   const retrato = {
@@ -2497,12 +2611,15 @@ function historicoAtualizado(){
     valor_vencido: Math.round(venc.reduce((s,r) => s + r.valor, 0) * 100) / 100,
     solicitacoes: SC.length,
     paradas30: SC.filter(r => r.idade > 30).length,
-    abaixo_pp: REP.length
+    abaixo_pp: REP.length,
+    ped_abertos: nDocs(PC, chavePC),
+    ped_vencidos: nDocs(venc, chavePC),
+    sol_abertas: nDocs(SC, chaveSC),
+    sol_paradas30: nDocs(SC.filter(r => r.idade > 30), chaveSC)
   };
-  const antigos = (window.HISTORICO || []).filter(r => r && r.data !== hoje);
-  antigos.push(retrato);
-  antigos.sort((a,b) => a.data < b.data ? -1 : 1);
-  return antigos.slice(-120);
+  const dias = unirHistorico(publicado, window.HISTORICO || []);
+  dias.set(hoje, retrato);
+  return [...dias.values()].sort((a,b) => a.data < b.data ? -1 : 1).slice(-120);
 }
 
 async function publicarParaTodos(){
@@ -2519,15 +2636,27 @@ async function publicarParaTodos(){
     guardarToken(token, document.getElementById('lembrarToken').checked);
     const carimbo = df(DADOS.gerado) + (DADOS.hora ? ' ' + DADOS.hora : '');
 
+    /* lido antes de enviar qualquer coisa: se não der, nada muda no GitHub */
+    let publicado = await lerHistoricoPublicado(dono, nome, token);
+
     avisoImp('Enviando o dados.js…');
     await enviarArquivo(dono, nome, 'dados.js',
       'window.DADOS=' + JSON.stringify(baseImportada) + ';\n', token, 'atualiza base ' + carimbo);
 
     avisoImp('Enviando o histórico…');
-    const hist = historicoAtualizado();
+    let hist;
+    const enviarHistorico = () => {
+      hist = historicoAtualizado(publicado.dias);
+      return enviarArquivo(dono, nome, 'historico.js',
+        'window.HISTORICO=' + JSON.stringify(hist) + ';\n', token, 'retrato de ' + carimbo, publicado.sha);
+    };
+    try{ await enviarHistorico(); }
+    catch(e){
+      if(!e.conflito) throw e;                 // mudou enquanto enviava: lê de novo e une outra vez
+      publicado = await lerHistoricoPublicado(dono, nome, token);
+      await enviarHistorico();
+    }
     window.HISTORICO = hist;
-    await enviarArquivo(dono, nome, 'historico.js',
-      'window.HISTORICO=' + JSON.stringify(hist) + ';\n', token, 'retrato de ' + carimbo);
 
     baseLocal = false; avisouPublicada = false;
     avisoImp('<b>Publicado para todos.</b> O GitHub leva de trinta segundos a dois minutos para ' +
@@ -2815,15 +2944,23 @@ function carimboPulso(){
 
   const min = (Date.now() - quando.getTime()) / 60000;
   const intervalo = PULSO.intervalo || 5;
-  const estado = min <= intervalo * 4 ? 'ok' : (min <= 360 ? 'velha' : 'parada');
-  const recado = { ok: 'publicação automática ativa', velha: 'sem verificar há um tempo',
-                   parada: 'publicação automática parada' }[estado];
-  alvo.innerHTML = `<span class="luz ${estado}"></span>${recado}, última ${desde(quando)}`;
+  /* o registro só é gravado quando publica: daqui não dá para afirmar que ela parou */
+  alvo.innerHTML = min <= intervalo * 4
+    ? `<span class="luz ok"></span>publicação automática ativa, última ${desde(quando)}`
+    : `<span class="luz velha"></span>última publicação automática ${desde(quando)}`;
   alvo.title = `A cada ${intervalo} minutos o computador confere a pasta dados e publica se houver novidade.`+
-               `\nÚltima verificação: ${df(PULSO.verificado.slice(0,10))} às ${PULSO.verificado.slice(11)}`;
+               `\nEste registro só muda quando há publicação.`+
+               `\nÚltima publicação automática: ${df(PULSO.verificado.slice(0,10))} às ${PULSO.verificado.slice(11)}`;
 }
 
 function popularFiltros(){
+  msFecharTodos();                          // a lista aberta também guarda posições
+  const marcados = MULTI.map(id => [id, new Set(valsDe(id))]);
+  const devolver = id => {
+    const antes = marcados.find(m => m[0] === id)[1];
+    [...document.getElementById(id).options].forEach(o => { o.selected = antes.has(o.value); });
+    msAtualizar(id);
+  };
   const uniq=(arr,f)=>[...new Set(arr.map(f))].filter(Boolean).sort();
   const fil=new Map(); PC.concat(SC).forEach(r=>fil.set(r.filial,r.emp));
   opts('fFil',[...fil].sort((a,b)=>a[1]<b[1]?-1:1).map(([k,v])=>[k,v]),'Todas as filiais');
@@ -2834,6 +2971,7 @@ function popularFiltros(){
   PC.concat(SC).concat(REP).forEach(r=>{ const t=tipoDe(r); if(t) tipos[t]=(tipos[t]||0)+1; });
   opts('fTP', Object.entries(tipos).sort((a,b)=>b[1]-a[1]).map(([t,n])=>[t, t+' · '+n+' linhas']),
        'Todos os tipos');
+  ['fFil','fGru','fCmp','fFor','fTP'].forEach(devolver);
   popularContas();
 }
 

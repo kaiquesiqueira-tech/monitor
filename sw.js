@@ -5,10 +5,10 @@
    sem internet, e a base nova chega sozinha porque a própria página verifica o
    dados.js a cada poucos segundos e troca os dados sem recarregar. */
 
-const CACHE = 'monitor-compras-v10';
-const SHELL = ['./', './index.html', './historico.js', './manifest.webmanifest',
+const CACHE = 'monitor-compras-v12';
+const SHELL = ['./', './index.html', './manifest.webmanifest',
                './icone.svg', './icone-180.png', './icone-192.png', './icone-512.png'];
-const BASE = ['./dados.js', './pulso.json'];
+const BASE = ['./dados.js', './historico.js', './pulso.json'];
 
 self.addEventListener('install', e => {
   e.waitUntil(
@@ -35,13 +35,18 @@ self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
   const url = new URL(e.request.url);
   if (url.origin !== location.origin) return;        // fontes e afins seguem direto
-  if (url.search) return;                            // as checagens da página vão à rede
+  const ehBase = /(dados|historico)\.js$|pulso\.json$/.test(url.pathname);
 
-  const ehBase = /dados\.js$|pulso\.json$/.test(url.pathname);
+  if (ehBase && /^\?v=\d+$/.test(url.search)) {       // base nova baixada pela página: só rede,
+    e.respondWith(fetch(e.request).then(r => guardar(url.origin + url.pathname, r)));
+    return;                                          // mas fica guardada para abrir sem internet
+  }
+  if (url.search) return;                            // as outras checagens vão à rede
 
   if (ehBase) {                                      // base: rede primeiro, cache de reserva
+    /* no-cache: sem isso o navegador devolve, por até 10 minutos, a base velha que ele guardou */
     e.respondWith(
-      fetch(e.request).then(r => guardar(e.request, r))
+      fetch(e.request, { cache: 'no-cache' }).then(r => guardar(e.request, r))
         .catch(() => caches.match(e.request)));
     return;
   }

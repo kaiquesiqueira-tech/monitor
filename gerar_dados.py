@@ -35,7 +35,7 @@ def achar(inicio):
         return None
     achados = [a for a in ENTRADA.iterdir()
                if a.is_file()
-               and a.name.lower().startswith(inicio.lower())
+               and a.name.lower().replace(" ", "_").startswith(inicio.lower())
                and a.suffix.lower() in PLANILHAS
                and not a.name.startswith("~$")]
     return max(achados, key=lambda a: a.stat().st_mtime) if achados else None
@@ -48,7 +48,7 @@ def achar_todos(inicio):
         return []
     return sorted(a for a in ENTRADA.iterdir()
                   if a.is_file()
-                  and a.name.lower().startswith(inicio.lower())
+                  and a.name.lower().replace(" ", "_").startswith(inicio.lower())
                   and a.suffix.lower() in PLANILHAS
                   and not a.name.startswith("~$"))
 
@@ -156,10 +156,11 @@ def ler_parametros_bruto():
 
 
 
-def abrir_planilha(arq, obrigatorias, rotulo):
+def abrir_planilha(arq, obrigatorias, rotulo, como_texto=()):
     """Abre a planilha procurando a linha de cabeçalho, em vez de confiar numa
     posição fixa. Devolve None e explica o motivo quando o arquivo não serve —
-    assim uma exportação fora do padrão não derruba a publicação inteira."""
+    assim uma exportação fora do padrão não derruba a publicação inteira.
+    como_texto: colunas que não podem virar número, para não perder o zero da frente."""
     try:
         cru = pd.read_excel(arq, header=None, nrows=15)
     except Exception as erro:
@@ -169,7 +170,8 @@ def abrir_planilha(arq, obrigatorias, rotulo):
     for i in range(len(cru)):
         linha = [str(v).strip() for v in cru.iloc[i].tolist()]
         if all(any(c == nome for c in linha) for nome in obrigatorias):
-            df = pd.read_excel(arq, header=i)
+            tipos = {c: str for c in cru.iloc[i].tolist() if str(c).strip() in como_texto}
+            df = pd.read_excel(arq, header=i, dtype=tipos)
             df.columns = [str(c).strip() for c in df.columns]
             return df
 
@@ -379,6 +381,11 @@ def gravar_historico(saida, reposicao):
         "solicitacoes": len(solic),
         "paradas30": len([l for l in solic if idade(l) > 30]),
         "abaixo_pp": len(reposicao),
+        # contagem por documento, usada no resumo: um pedido com vários itens conta uma vez
+        "ped_abertos": len({(l[i["filial"]], l[i["pedido"]]) for l in pedidos}),
+        "ped_vencidos": len({(l[i["filial"]], l[i["pedido"]]) for l in vencidos}),
+        "sol_abertas": len({(l[j["filial"]], l[j["sc"]]) for l in solic}),
+        "sol_paradas30": len({(l[j["filial"]], l[j["sc"]]) for l in solic if idade(l) > 30}),
     }
 
     antigos = []
@@ -413,7 +420,8 @@ def gravar_resumo(saida):
     if vencidos:
         linhas.append("*Informações do pedido:*")
         for l in vencidos[:12]:
-            emissao = date.fromisoformat(l[i["emissao"]]).strftime("%d/%m/%Y")
+            emissao = (date.fromisoformat(l[i["emissao"]]).strftime("%d/%m/%Y")
+                       if l[i["emissao"]] else "não informada")
             linhas.append(f"• Pedido {l[i['pedido']]} — {l[i['emp']]} — {l[i['produto']]} — emissão {emissao}")
             linhas.append("  " + l[i["desc"]])
             if l[i["comprador"]]:
@@ -430,7 +438,7 @@ def gravar_resumo(saida):
 def main():
     conferir_arquivos()
     sc = abrir_planilha(ARQ_SC, ["Filial", "Numero da SC", "Produto"], "solicitacoes")
-    pc = abrir_planilha(ARQ_PC, ["Filial", "Numero", "Produto"], "pedidos")
+    pc = abrir_planilha(ARQ_PC, ["Filial", "Numero", "Produto"], "pedidos", como_texto=("Fornecedor",))
     if sc is None or pc is None:
         print("Sem pedidos ou sem solicitacoes nao da para gerar a base. Confira a exportacao.")
         sys.exit(1)
@@ -512,7 +520,7 @@ def main():
         pedidos.append([
             f, empresa, str(r["Numero"]).zfill(6), cod, str(r["Descricao"]).strip(),
             float(r["Quantidade"]), str(r["Unidade"]).strip(), float(r["Prc Unitario"]),
-            data(r["Data Emissao"]), data(r["Dt. Entrega"]), str(r["Fornecedor"]).strip(),
+            data(r["Data Emissao"]), data(r["Dt. Entrega"]), "" if pd.isna(r["Fornecedor"]) else str(r["Fornecedor"]).strip(),
             str(r["Comprador"]).strip(), inteiro(r["Numero da SC"]), cod[:4],
             texto(r.get("Centro Custo")), pp, p[0], p[1],
             "" if not col_nome or pd.isna(r[col_nome]) else str(r[col_nome]).strip(),
@@ -532,6 +540,15 @@ def main():
             texto(r.get("Classe Valor")),
             "" if not col_solic or pd.isna(r[col_solic]) else str(r[col_solic]).strip(),
         ])
+
+    # sem a data não há como contar atraso nem idade: fica de fora, como na importação do app
+    com_entrega = [l for l in pedidos if l[9]]
+    com_emissao = [l for l in solicitacoes if l[8]]
+    if len(com_entrega) < len(pedidos):
+        print(f"  pedidos: {len(pedidos) - len(com_entrega)} linha(s) sem data de entrega ficaram de fora")
+    if len(com_emissao) < len(solicitacoes):
+        print(f"  solicitacoes: {len(solicitacoes) - len(com_emissao)} linha(s) sem data de emissao ficaram de fora")
+    pedidos, solicitacoes = com_entrega, com_emissao
 
     # nomes das filiais a partir dos pedidos e solicitações
     nomes = {}
