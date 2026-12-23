@@ -21,8 +21,8 @@ ENTRADA = BASE / "dados"
 INICIOS = ["mata121", "mata110", "PROD_EM_PP", "SALDO", "SB1", "CENTRO", "CLASSE"]
 PLANILHAS = (".xlsx", ".xlsm", ".xls")
 
-INTERVALO = 10          # de quantos em quantos segundos olha a pasta
-ESPERA_ESTAVEL = 2      # leituras iguais seguidas antes de considerar a cópia terminada
+INTERVALO = 2           # de quantos em quantos segundos olha a pasta
+ESPERA_ESTAVEL = 1      # leituras iguais seguidas antes de considerar a cópia terminada
 
 
 def agora():
@@ -104,7 +104,8 @@ def main():
             time.sleep(INTERVALO)
             atual = impressao_digital()
 
-            if atual == anterior:
+            marcas = verificar.impressao_digital()
+            if atual == anterior or verificar.segurando(marcas) or (marcas and verificar.em_rajada(marcas)):
                 continue
 
             # alguém mexeu nos arquivos: espera parar de mudar antes de publicar

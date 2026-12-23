@@ -40,8 +40,12 @@ JUNCAO = BASE / ".git" / "monitor.juncao"      # commit do GitHub que este progr
 
 INICIOS = ["mata121", "mata110", "PROD_EM_PP", "SALDO", "SB1", "CENTRO", "CLASSE"]
 PLANILHAS = (".xlsx", ".xlsm", ".xls")
-ESPERA_COPIA = 8          # segundos para conferir se o arquivo parou de mudar
+ESPERA_COPIA = 3          # segundos para conferir se o arquivo parou de mudar
+INTERVALO_MAXIMO = 2      # a tarefa já agendada pede 5; olhar a pasta não custa nada
 TRAVA_VELHA = 600         # segundos até uma trava ser considerada esquecida
+RAJADA = 120              # publicou há menos que isso: as próximas planilhas esperam juntar...
+SOSSEGO = 15              # ...até a pasta ficar estes segundos sem planilha nova
+NOVA_TENTATIVA = 600      # segundos até tentar de novo planilhas que não geraram base
 
 
 def mostrar(texto):
@@ -434,7 +438,7 @@ def resolver_juncao(la, historico, daqui):
 # ---------------- gerar e enviar ----------------
 
 AVISOS_DO_GERADOR = ("nao consegui abrir", "nao tem as colunas", "sem coluna de saldo",
-                     "sem as colunas", "nenhum arquivo", "seguindo sem ele", "ficaram de fora")
+                     "sem as colunas", "nao tem nenhuma linha", "ficaram de fora")
 
 
 geracao_falhou = False
@@ -450,11 +454,30 @@ def gerar(na_tela=False):
         if any(aviso in linha for aviso in AVISOS_DO_GERADOR):
             log("AVISO: " + linha.strip())
     if saida.returncode != 0:
-        ultima = (saida.stderr or saida.stdout or "").strip().splitlines()
-        log("Falhou ao gerar a base. " + (ultima[-1] if ultima else ""))
+        if saida.returncode == 3:            # planilha ruim ou faltando: o gerador diz qual
+            ultima = (saida.stdout or "").strip().splitlines()
+            log(ultima[-1] if ultima else "Planilha com defeito. Continua valendo a base anterior.")
+        else:
+            ultima = (saida.stderr or saida.stdout or "").strip().splitlines()
+            log("Falhou ao gerar a base. " + (ultima[-1] if ultima else ""))
         geracao_falhou = True
         return False
     return True
+
+
+def em_rajada(marcas):
+    """Quem exporta tudo salva uma planilha atrás da outra. A primeira sai na hora; as
+    seguintes saem juntas, porque o site do GitHub aceita poucas publicações por hora."""
+    agora = time.time()
+    return (0 <= agora - (estado().get("publicado_em") or 0) < RAJADA
+            and 0 <= agora - max(m[2] for m in marcas) < SOSSEGO)
+
+
+def segurando(marcas):
+    """Estas mesmas planilhas acabaram de não servir: não adianta refazer a cada minuto."""
+    guardado = estado()
+    return (guardado.get("segura") == marcas
+            and 0 <= time.time() - (guardado.get("segura_desde") or 0) < NOVA_TENTATIVA)
 
 
 def enviar():
@@ -470,7 +493,7 @@ def enviar():
             log("O envio falhou. Tento de novo na próxima passada.")
             return False
         recado = "Publicado na segunda tentativa."
-    guardar_estado(conteudo=conteudo_util(), commitado=None)
+    guardar_estado(conteudo=conteudo_util(), commitado=None, publicado_em=time.time())
     log(recado)
     return True
 
@@ -480,7 +503,10 @@ def publicar(marcas, sempre=False, na_tela=False):
     if not sempre and not na_tela and estado().get("commitado") == marcas:
         return enviar()                  # já gerado e commitado; faltou só chegar ao GitHub
 
-    if not sincronizar() or not gerar(na_tela):
+    if not sincronizar():
+        return False
+    if not gerar(na_tela):
+        guardar_estado(segura=marcas, segura_desde=time.time())
         return False
 
     marca = conteudo_util()
@@ -563,6 +589,7 @@ def opcao(nome, padrao):
 
 def main():
     """Código de saída: 1 quando algo não deu certo; em --agora, 2 se foi na geração."""
+    global geracao_falhou
     try:
         if "--agora" in sys.argv:
             return 0 if publicar_agora() else (2 if geracao_falhou else 1)
@@ -570,11 +597,12 @@ def main():
             return 0 if uma_passada() else 1
 
         duracao = opcao("--loop", 55)
-        intervalo = opcao("--intervalo", 5)
+        intervalo = min(opcao("--intervalo", 5), INTERVALO_MAXIMO)
         fim = time.time() + duracao
         primeira = True
         while True:
-            if not uma_passada(primeira):
+            geracao_falhou = False
+            if not uma_passada(primeira) and not geracao_falhou:
                 return 1                       # tenta de novo na chamada do minuto seguinte
             primeira = False
             if time.time() + intervalo >= fim:
@@ -604,6 +632,9 @@ def uma_passada(primeira=True):
             if primeira and presos():           # nada novo, mas um envio antigo não chegou
                 return com_trava(enviar)
             return True                         # nada mudou, sai em silêncio
+
+        if segurando(atual) or em_rajada(atual):
+            return True                         # espera planilha nova ou a próxima tentativa
 
         log("Arquivo novo na pasta dados. Conferindo se a cópia terminou...")
         time.sleep(ESPERA_COPIA)

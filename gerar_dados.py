@@ -13,10 +13,16 @@ Como usar:
 O script não altera o index.html: toda a lógica da tela fica lá, os dados ficam aqui.
 """
 
+import hashlib
 import json
+import os
+import re
 import sys
+import zipfile
 from datetime import date, datetime
+from html import unescape
 from pathlib import Path
+from xml.etree import ElementTree
 
 import pandas as pd
 
@@ -53,6 +59,36 @@ def achar_todos(inicio):
                   and not a.name.startswith("~$"))
 
 
+DEFEITOS = []         # planilhas que existem, mas não deu para aproveitar
+SAIDA_DEFEITO = 3     # código de saída com planilha ruim ou faltando; o verificar.py mantém a base anterior
+
+
+def defeito(arq):
+    if arq.name not in DEFEITOS:
+        DEFEITOS.append(arq.name)
+
+
+def parar(problema, saida):
+    """Base feita com planilha pela metade engana mais do que base velha: não gera nada."""
+    print(f"{problema}. Nada foi gerado: continua valendo a base anterior. {saida}")
+    sys.exit(SAIDA_DEFEITO)
+
+
+def parar_se_houver_defeito():
+    if DEFEITOS:
+        parar("Planilha com defeito: " + ", ".join(DEFEITOS),
+              "Se ela estiver aberta no Excel, feche; se nao, exporte de novo e salve por cima.")
+
+
+def parar_se_faltar_saldo(parm, saldos):
+    """Os grupos de filiais vêm em arquivos separados: com um só, a Reposição sai pela metade."""
+    grupos = {chave[:2] for chave, valor in parm.items() if valor[0] > 0}
+    faltam = sorted(grupos - {chave[:2] for chave in saldos})
+    if faltam:
+        parar("Falta a planilha de saldo das filiais que comecam com " + " e ".join(faltam),
+              "Exporte do Protheus e salve na pasta dados.")
+
+
 ARQ_SC = achar("mata110")
 ARQ_PC = achar("mata121")
 ARQ_PP = achar("PROD_EM_PP")
@@ -64,21 +100,18 @@ ARQ_SB1 = achar_todos("SB1")
 
 def conferir_arquivos():
     faltando = [nome for nome, arq in
-                (("mata110", ARQ_SC), ("mata121", ARQ_PC), ("PROD_EM_PP", ARQ_PP))
+                (("mata110", ARQ_SC), ("mata121", ARQ_PC), ("PROD_EM_PP", ARQ_PP),
+                 ("SALDO", ARQ_SALDO or None))
                 if arq is None]
     if faltando:
-        print("Nao achei na pasta 'dados': " + ", ".join(faltando))
         if ENTRADA.exists():
             tem = [a.name for a in sorted(ENTRADA.iterdir()) if a.is_file()]
             print("O que existe la: " + (", ".join(tem) if tem else "nada"))
-        print("Exporte os browses do Protheus para essa pasta e rode de novo.")
-        sys.exit(1)
+        parar("Falta na pasta dados: " + ", ".join(faltando), "Exporte do Protheus e salve nessa pasta.")
     for rotulo, arq in (("pedidos", ARQ_PC), ("solicitacoes", ARQ_SC), ("ponto de pedido", ARQ_PP)):
         print(f"  {rotulo}: {arq.name}")
     for arq in ARQ_SALDO:
         print(f"  saldo em estoque: {arq.name}")
-    if not ARQ_SALDO:
-        print("  saldo em estoque: nenhum arquivo SALDO*.xlsx (a aba Reposicao fica vazia)")
 
 
 def texto_codigo(v):
@@ -117,12 +150,129 @@ def inteiro(v):
     return "" if pd.isna(v) else str(int(v)).zfill(6)
 
 
+# ---------------- cadastros grandes: ler uma vez só, e depressa ----------------
+# O SB1 e os saldos levam quase todo o tempo da geração e não mudam a cada publicação.
+# O que foi lido de cada um fica guardado dentro da pasta .git, que nunca é publicada, e
+# vale enquanto o arquivo tiver o mesmo tamanho e a mesma data e este programa não mudar.
+
+GUARDADOS = BASE / ".git" / "monitor_leituras"
+
+
+def marca_do_arquivo(arq):
+    info = arq.stat()
+    programa = hashlib.sha1(Path(__file__).read_bytes()).hexdigest()
+    return [arq.name, info.st_size, info.st_mtime_ns, programa]
+
+
+def ler_uma_vez(arq, ler):
+    """Devolve ler(arq), aproveitando a leitura guardada quando o arquivo é o mesmo.
+    ler devolve None quando a planilha tem defeito, e isso não é guardado."""
+    guardado = GUARDADOS / (arq.name + ".json")
+    marca = marca_do_arquivo(arq)
+    try:
+        antes = json.loads(guardado.read_text(encoding="utf-8"))
+        if antes["marca"] == marca:
+            return antes["lido"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    lido = ler(arq)
+    try:
+        # arquivo trocado durante a leitura não pode ficar guardado como se fosse o novo
+        if lido is not None and (BASE / ".git").is_dir() and marca_do_arquivo(arq) == marca:
+            GUARDADOS.mkdir(exist_ok=True)
+            provisorio = guardado.with_suffix(f".{os.getpid()}")
+            try:
+                provisorio.write_text(json.dumps({"marca": marca, "lido": lido}, ensure_ascii=False), encoding="utf-8")
+                os.replace(provisorio, guardado)
+            finally:
+                if provisorio.exists():
+                    provisorio.unlink()
+    except OSError:
+        pass                                 # sem guardar, só fica mais lento
+    return lido
+
+
+VAZIOS = {"", "#N/A", "#N/A N/A", "#NA", "-1.#IND", "-1.#QNAN", "-NaN", "-nan", "1.#IND", "1.#QNAN",
+          "<NA>", "N/A", "NA", "NULL", "NaN", "None", "n/a", "nan", "null"}      # os mesmos do pandas
+
+
+def ler_colunas(arq, obrigatorias, opcionais=(), vazios=("",)):
+    """Lê só algumas colunas direto do XML da planilha, dez vezes mais rápido do que abrir
+    tudo. Devolve ([nomes achados], [linhas]), ou None se o arquivo fugir do formato
+    esperado: nesse caso quem chama usa a leitura comum, que também explica o defeito.
+    vazios: textos que contam como célula vazia, iguais aos da leitura comum de cada planilha."""
+    try:
+        with zipfile.ZipFile(arq) as z:
+            livro = z.read("xl/workbook.xml").decode("utf-8")
+            ligacoes = z.read("xl/_rels/workbook.xml.rels").decode("utf-8")
+            rid = re.search(r'<sheet\b[^>]*?\br:id="([^"]+)"', livro).group(1)
+            alvo = next(t.group(1) for r in re.findall(r"<Relationship\b[^>]*>", ligacoes)
+                        if f'Id="{rid}"' in r for t in [re.search(r'Target="([^"]+)"', r)])
+            folha = z.read(alvo.lstrip("/") if alvo.startswith("/") else "xl/" + alvo).decode("utf-8")
+            textos = []
+            if "xl/sharedStrings.xml" in z.namelist():
+                ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+                for si in ElementTree.fromstring(z.read("xl/sharedStrings.xml")).iter(ns + "si"):
+                    partes = [t.text or "" for t in si.findall(ns + "t")]
+                    partes += [t.text or "" for r in si.findall(ns + "r") for t in r.findall(ns + "t")]
+                    textos.append("".join(partes))
+    except Exception:
+        return None
+    # toda célula tem de dizer onde está logo no começo; fora disso, leitura comum
+    if folha.count('<c r="') != len(re.findall(r"<c[\s>/]", folha)) or any("x005F_" in t for t in textos):
+        return None
+
+    def valor(atributos, dentro):
+        tipo = re.search(r'\bt="([^"]+)"', atributos)
+        tipo = tipo.group(1) if tipo else "n"
+        if tipo == "inlineStr":
+            bruto = unescape("".join(re.findall(r"<t\b[^>]*>(.*?)</t>", dentro or "", re.S)))
+        else:
+            v = re.search(r"<v[^>]*>(.*?)</v>", dentro or "", re.S)
+            if not v or (tipo == "e" and vazios is VAZIOS):      # o pandas trata erro como vazio
+                return None
+            if tipo == "n":
+                return float(v.group(1)) if re.search(r"[.eE]", v.group(1)) else int(v.group(1))
+            bruto = textos[int(v.group(1))] if tipo == "s" else unescape(v.group(1))
+        return None if bruto in vazios else bruto
+
+    corpo = r'(\d+)"([^>]*?)(?:/>|>(.*?)</c>)'
+    try:
+        inicio, letras = 0, None
+        for linha in re.finditer(r"<row\b[^>]*?(?:/>|>(.*?)</row>)", folha, re.S):
+            nomes = {}
+            for c in re.finditer(r'<c r="([A-Z]+)' + corpo, linha.group(1) or "", re.S):
+                nomes.setdefault(str(valor(c.group(3), c.group(4)) or "").strip(), c.group(1))
+            inicio += 1
+            if all(o in nomes for o in obrigatorias):
+                achadas = [n for n in (*obrigatorias, *opcionais) if n in nomes]
+                letras = {nomes[n]: i for i, n in enumerate(achadas)}
+                inicio = linha.end()
+                break
+            if inicio >= 15:
+                return None
+        if letras is None:
+            return None
+        linhas = {}
+        for c in re.finditer(r'<c r="(' + "|".join(sorted(letras, key=len, reverse=True)) + ")" + corpo, folha[inicio:], re.S):
+            v = valor(c.group(3), c.group(4))
+            if v is not None:
+                linhas.setdefault(int(c.group(2)), [None] * len(letras))[letras[c.group(1)]] = v
+    except (ValueError, IndexError):
+        return None
+    return achadas, [linhas[n] for n in sorted(linhas)]
+
+
 def ler_parametros_bruto():
     """Lê o SBZ e devolve os parâmetros de estoque por filial+produto."""
+    lido = ler_uma_vez(ARQ_PP, lambda arq: ler_parametros_da_planilha())
+    return (lido[0], lido[1]) if lido else ({}, 0)
+
+
+def ler_parametros_da_planilha():
     df = abrir_planilha(ARQ_PP, ["Filial", "Codigo", "Ponto Pedido"], "ponto de pedido")
     if df is None:
-        print("  ponto de pedido: seguindo sem ele; as abas de estoque ficam vazias.")
-        return {}, 0
+        return None
     df = df.dropna(subset=["Codigo"]).copy()
     df["cod"] = df["Codigo"].apply(codigo)
     df["fil"] = df["Filial"].astype(int).astype(str).str.zfill(6)
@@ -152,19 +302,20 @@ def ler_parametros_bruto():
             parm[chave] = valor
 
     total_pp = len(df)  # linhas com código válido
-    return parm, total_pp
+    return [parm, total_pp]
 
 
 
 def abrir_planilha(arq, obrigatorias, rotulo, como_texto=()):
     """Abre a planilha procurando a linha de cabeçalho, em vez de confiar numa
-    posição fixa. Devolve None e explica o motivo quando o arquivo não serve —
-    assim uma exportação fora do padrão não derruba a publicação inteira.
+    posição fixa. Devolve None, explica o motivo e anota o defeito quando o arquivo
+    não serve; com algum defeito anotado, a base não é gerada.
     como_texto: colunas que não podem virar número, para não perder o zero da frente."""
     try:
         cru = pd.read_excel(arq, header=None, nrows=15)
     except Exception as erro:
         print(f"  {rotulo}: nao consegui abrir {arq.name} ({erro})")
+        defeito(arq)
         return None
 
     for i in range(len(cru)):
@@ -173,67 +324,31 @@ def abrir_planilha(arq, obrigatorias, rotulo, como_texto=()):
             tipos = {c: str for c in cru.iloc[i].tolist() if str(c).strip() in como_texto}
             df = pd.read_excel(arq, header=i, dtype=tipos)
             df.columns = [str(c).strip() for c in df.columns]
+            if df.dropna(how="all").empty:
+                print(f"  {rotulo}: {arq.name} nao tem nenhuma linha")
+                defeito(arq)
+                return None
             return df
 
     achadas = [str(v).strip() for v in cru.iloc[min(2, len(cru) - 1)].tolist()
                if str(v).strip() and str(v).strip() != "nan"]
     print(f"  {rotulo}: {arq.name} nao tem as colunas {', '.join(obrigatorias)}.")
     print(f"     colunas encontradas: {', '.join(achadas[:12]) or 'nenhuma'}")
+    defeito(arq)
     return None
 
 
 def ler_tipos(usados):
-    """Tipo do produto (MC, ME, EP, SV...) a partir do SB1. O arquivo tem 44 mil linhas
-    e 226 colunas, então é lido direto com openpyxl, em modo leitura, pegando só as
-    três colunas que interessam — assim leva segundos em vez de quase um minuto.
+    """Tipo do produto (MC, ME, EP, SV...) e descrição, a partir do SB1.
     A chave é o grupo de empresas (02, 10) mais o código, porque o mesmo código pode
     ter tipo diferente em cada grupo."""
-    if not ARQ_SB1:
-        return {}, {}
-    try:
-        import openpyxl
-    except ImportError:
-        print("  tipo do produto: openpyxl nao instalado; pulando o SB1")
-        return {}, {}
-
     tipos, descricoes = {}, {}
     for arq in ARQ_SB1:
-        try:
-            wb = openpyxl.load_workbook(arq, read_only=True, data_only=True)
-        except Exception as erro:
-            print(f"  tipo do produto: nao consegui abrir {arq.name} ({erro})")
+        lido = ler_uma_vez(arq, ler_sb1)
+        if lido is None:
             continue
-        ws = wb[wb.sheetnames[0]]
-        colunas = None
-        for linha in ws.iter_rows(values_only=True):
-            if colunas is None:
-                nomes = [str(v).strip() if v is not None else "" for v in linha]
-                if "Codigo" in nomes and "Tipo" in nomes and "Filial" in nomes:
-                    colunas = {n: nomes.index(n) for n in ("Filial", "Tipo", "Codigo")}
-                    if "Descricao" in nomes:
-                        colunas["Descricao"] = nomes.index("Descricao")
-                continue
-            bruto = linha[colunas["Codigo"]]
-            if bruto is None:
-                continue
-            cod = codigo(bruto)
-            if cod not in usados:
-                continue
-            fil = str(linha[colunas["Filial"]] or "").strip()
-            try:
-                fil = str(int(float(fil))).zfill(2)
-            except ValueError:
-                fil = fil.zfill(2)
-            tipo = str(linha[colunas["Tipo"]] or "").strip()
-            if tipo:
-                tipos[fil + "|" + cod] = tipo
-            if "Descricao" in colunas:
-                desc = str(linha[colunas["Descricao"]] or "").strip()
-                if desc:
-                    descricoes[fil + "|" + cod] = desc
-        wb.close()
-        if colunas is None:
-            print(f"  tipo do produto: {arq.name} sem as colunas Filial, Tipo e Codigo")
+        tipos.update((c, v) for c, v in lido[0].items() if c.split("|")[1] in usados)
+        descricoes.update((c, v) for c, v in lido[1].items() if c.split("|")[1] in usados)
 
     if tipos:
         contagem = {}
@@ -242,6 +357,65 @@ def ler_tipos(usados):
         resumo = ", ".join(f"{t} {n}" for t, n in sorted(contagem.items(), key=lambda x: -x[1])[:8])
         print(f"  tipo do produto: {len(tipos)} itens classificados ({resumo})")
     return tipos, descricoes
+
+
+def linhas_do_sb1(arq):
+    """Leitura comum do SB1, com openpyxl: devolve (nomes, linhas) ou None com o defeito anotado."""
+    try:
+        import openpyxl
+    except ImportError:
+        print("  tipo do produto: openpyxl nao instalado; pulando o SB1")
+        return None
+    try:
+        wb = openpyxl.load_workbook(arq, read_only=True, data_only=True)
+    except Exception as erro:
+        print(f"  tipo do produto: nao consegui abrir {arq.name} ({erro})")
+        defeito(arq)
+        return None
+    colunas, linhas = None, []
+    for linha in wb[wb.sheetnames[0]].iter_rows(values_only=True):
+        if colunas is None:
+            nomes = [str(v).strip() if v is not None else "" for v in linha]
+            if "Codigo" in nomes and "Tipo" in nomes and "Filial" in nomes:
+                achadas = [n for n in ("Filial", "Tipo", "Codigo", "Descricao") if n in nomes]
+                colunas = [nomes.index(n) for n in achadas]
+            continue
+        linhas.append([linha[i] for i in colunas])
+    wb.close()
+    if colunas is None:
+        print(f"  tipo do produto: {arq.name} sem as colunas Filial, Tipo e Codigo")
+        defeito(arq)
+        return None
+    return achadas, linhas
+
+
+def ler_sb1(arq):
+    """[{grupo|código: tipo}, {grupo|código: descrição}] do cadastro inteiro."""
+    lido = ler_colunas(arq, ["Filial", "Tipo", "Codigo"], ["Descricao"]) or linhas_do_sb1(arq)
+    if lido is None:
+        return None
+    tipos, descricoes, lidas = {}, {}, 0
+    for fil, tipo, bruto, *desc in lido[1]:
+        if bruto is None:
+            continue
+        lidas += 1
+        fil = str(fil or "").strip()
+        try:
+            fil = str(int(float(fil))).zfill(2)
+        except ValueError:
+            fil = fil.zfill(2)
+        chave = fil + "|" + codigo(bruto)
+        tipo = str(tipo or "").strip()
+        if tipo:
+            tipos[chave] = tipo
+        desc = str(desc[0] or "").strip() if desc else ""
+        if desc:
+            descricoes[chave] = desc
+    if not lidas:
+        print(f"  tipo do produto: {arq.name} nao tem nenhuma linha")
+        defeito(arq)
+        return None
+    return [tipos, descricoes]
 
 
 def ler_centros_de_custo():
@@ -273,6 +447,8 @@ def ler_tabelas_de_classe():
         col_cod = next((c for c in df.columns if "Cod" in c and "Valor" in c), None)
         col_desc = next((c for c in df.columns if "Desc" in c), None)
         if not col_cod or not col_desc:
+            print(f"  classe de valor: {arq.name} sem as colunas de codigo e descricao")
+            defeito(arq)
             continue
         nome = arq.stem.split("_")[-1].upper()
         tabelas[nome] = {texto_codigo(r[col_cod]): str(r[col_desc]).strip()
@@ -300,41 +476,53 @@ def relacionar_classes(tabelas, usos):
     return nomes
 
 
+# só nomes que são quantidade em estoque; colunas de valor ficam de fora de propósito
+COLUNAS_SALDO = ["Saldo Atual", "Saldo Atu.", "Saldo Atu", "Qtd Atual",
+                 "Qtde Atual", "Quantidade Atual", "Saldo Fisico", "Saldo"]
+
+
+def ler_saldo(arq):
+    """Uma planilha SB2: {fil, cod, arm, saldo, desc}, uma lista por coluna."""
+    rapido = ler_colunas(arq, ["Filial", "Produto"], ["Armazem", "Nome Cientif", *COLUNAS_SALDO], VAZIOS)
+    if rapido and rapido[1]:
+        df = pd.DataFrame(rapido[1], columns=rapido[0]).fillna(value=float("nan"))
+    else:
+        df = abrir_planilha(arq, ["Filial", "Produto"], "saldo em estoque")
+    if df is None:
+        return None
+    col_saldo = next((c for c in COLUNAS_SALDO if c in df.columns), None)
+    if not col_saldo:
+        print(f"  saldo em estoque: {arq.name} sem coluna de saldo.")
+        print(f"     colunas: {', '.join(list(df.columns)[:12])}")
+        defeito(arq)
+        return None
+    if col_saldo != "Saldo Atual":
+        print(f"  saldo em estoque: usando a coluna '{col_saldo}' de {arq.name}")
+
+    df = df.dropna(subset=["Produto"]).copy()
+    df["fil"] = df["Filial"].astype(int).astype(str).str.zfill(6)
+    df["cod"] = df["Produto"].apply(codigo)
+    df["arm"] = (pd.to_numeric(df["Armazem"], errors="coerce").fillna(0).astype(int)
+                 if "Armazem" in df.columns else 1)
+    df["saldo"] = pd.to_numeric(df[col_saldo], errors="coerce").fillna(0).astype(float)
+    df["desc"] = (df["Nome Cientif"].astype(str).str.strip()
+                  if "Nome Cientif" in df.columns else "")
+    return {c: df[c].tolist() for c in ("fil", "cod", "arm", "saldo", "desc")}
+
+
 def ler_saldos():
     """Junta os arquivos SB2 e devolve o saldo por filial+produto.
     Usa o armazém padrão 01, que é o mesmo do cadastro de ponto de pedido,
     e cai para a soma de todos os armazéns quando o item não está no 01."""
     if not ARQ_SALDO:
         return {}, {}
-    # só nomes que são quantidade em estoque; colunas de valor ficam de fora de propósito
-    COLUNAS_SALDO = ["Saldo Atual", "Saldo Atu.", "Saldo Atu", "Qtd Atual",
-                     "Qtde Atual", "Quantidade Atual", "Saldo Fisico", "Saldo"]
     partes = []
     for arq in ARQ_SALDO:
-        df = abrir_planilha(arq, ["Filial", "Produto"], "saldo em estoque")
-        if df is None:
-            continue
-        col_saldo = next((c for c in COLUNAS_SALDO if c in df.columns), None)
-        if not col_saldo:
-            print(f"  saldo em estoque: {arq.name} sem coluna de saldo.")
-            print(f"     colunas: {', '.join(list(df.columns)[:12])}")
-            continue
-        if col_saldo != "Saldo Atual":
-            print(f"  saldo em estoque: usando a coluna '{col_saldo}' de {arq.name}")
-
-        df = df.dropna(subset=["Produto"]).copy()
-        df["fil"] = df["Filial"].astype(int).astype(str).str.zfill(6)
-        df["cod"] = df["Produto"].apply(codigo)
-        df["arm"] = (pd.to_numeric(df["Armazem"], errors="coerce").fillna(0).astype(int)
-                     if "Armazem" in df.columns else 1)
-        df["saldo"] = pd.to_numeric(df[col_saldo], errors="coerce").fillna(0)
-        df["desc"] = (df["Nome Cientif"].astype(str).str.strip()
-                      if "Nome Cientif" in df.columns else "")
-        partes.append(df[["fil", "cod", "arm", "saldo", "desc"]])
+        lido = ler_uma_vez(arq, ler_saldo)
+        if lido is not None:
+            partes.append(pd.DataFrame(lido))
 
     if not partes:
-        print("  saldo em estoque: nenhum arquivo aproveitado. A aba Reposicao fica vazia,")
-        print("     o resto do monitor e publicado normalmente.")
         return {}, {}
     sb2 = pd.concat(partes, ignore_index=True)
 
@@ -344,9 +532,9 @@ def ler_saldos():
     saldos.update({f + "|" + c: float(v) for (f, c), v in padrao.items()})
 
     descricoes = {}
-    for _, r in sb2.iterrows():
-        if r["desc"] and r["desc"] != "nan":
-            descricoes.setdefault(r["fil"] + "|" + r["cod"], r["desc"])
+    for fil, cod, desc in zip(sb2["fil"], sb2["cod"], sb2["desc"]):
+        if desc and desc != "nan":
+            descricoes.setdefault(fil + "|" + cod, desc)
     return saldos, descricoes
 
 
@@ -440,12 +628,13 @@ def main():
     sc = abrir_planilha(ARQ_SC, ["Filial", "Numero da SC", "Produto"], "solicitacoes")
     pc = abrir_planilha(ARQ_PC, ["Filial", "Numero", "Produto"], "pedidos", como_texto=("Fornecedor",))
     if sc is None or pc is None:
-        print("Sem pedidos ou sem solicitacoes nao da para gerar a base. Confira a exportacao.")
-        sys.exit(1)
+        parar_se_houver_defeito()
 
     usados = {codigo(x) for x in pc["Produto"]} | {codigo(x) for x in sc["Produto"]}
     parm_todo, total_pp = ler_parametros_bruto()
     saldos, desc_sb2 = ler_saldos()
+    parar_se_houver_defeito()
+    parar_se_faltar_saldo(parm_todo, saldos)
 
     # saldo entra como 11º campo dos parâmetros
     for chave, valor in parm_todo.items():
@@ -597,6 +786,7 @@ def main():
     tipos, desc_sb1 = ler_tipos(usados)
     nomes_cc = ler_centros_de_custo()
     nomes_cl = relacionar_classes(ler_tabelas_de_classe(), usos)
+    parar_se_houver_defeito()
 
     # só entram no arquivo os pares que aparecem em algum documento
     usados_cc = {l[0] + "|" + l[14] for l in pedidos if l[14]} | {l[0] + "|" + l[10] for l in solicitacoes if l[10]}

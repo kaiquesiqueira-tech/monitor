@@ -355,7 +355,7 @@ tbody tr:hover .sev{width:7px}
 .publica{margin-top:22px;padding-top:20px;border-top:1px solid var(--line)}
 .publica h3{margin:0 0 6px}
 .pubgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px 14px;margin-bottom:12px}
-.pubgrid input{width:100%}
+.pubgrid input{width:100%;min-height:40px;padding:8px 11px;font-size:16px}
 .lembrar{display:inline-flex;align-items:center;gap:8px;font-size:13.5px;color:var(--muted)}
 .lembrar input{width:16px;height:16px}
 
@@ -579,6 +579,23 @@ tbody tr:hover .sev{width:7px}
       <div class="imp-acoes">
         <button class="btn" id="btPublicar" onclick="publicarParaTodos()">Publicar para todos</button>
         <button class="btn ghost" onclick="esquecerToken()">Esquecer o token</button>
+      </div>
+    </div>
+
+    <div class="publica" id="rapida">
+      <h3>Atualização rápida neste aparelho</h3>
+      <p class="impp" id="rapidaSituacao" role="status"></p>
+      <div class="pubgrid">
+        <div class="f"><label for="tokenLeitura">Token só de leitura</label><input type="password" id="tokenLeitura" name="token-leitura" placeholder="github_pat_…" autocomplete="new-password" data-lpignore="true" data-1p-ignore></div>
+      </div>
+      <p class="subcard" style="margin:10px 0 0">É opcional: sem token, tudo funciona como antes, só que a base
+        demora um pouco mais. Quem já guardou o token de publicar neste aparelho não precisa deste. Para os
+        outros, o mesmo token serve em todos os aparelhos. Crie em github.com/settings/tokens, aba <b>Fine-grained tokens</b>, com acesso
+        a <b>Public repositories</b> e nenhuma permissão a mais: ele só lê o que já é público e não publica nada. Ele tem data para vencer; quando vencer,
+        este quadro avisa.</p>
+      <div class="imp-acoes">
+        <button class="btn" onclick="ligarRapida()">Ligar neste aparelho</button>
+        <button class="btn ghost" id="rapidaDesligar" onclick="desligarRapida()" style="display:none">Desligar</button>
       </div>
     </div>
   </div>
@@ -1348,7 +1365,7 @@ function setTab(t){
   document.getElementById('viewTable').style.display = lista?'':'none';
   document.getElementById('viewResumo').style.display = t==='rs'?'':'none';
   document.getElementById('viewImport').style.display = t==='im'?'':'none';
-  if(t==='im') baseAtual();
+  if(t==='im'){ baseAtual(); mostrarRapida(); }
   document.getElementById('filters').style.display = lista?'':'none';
   document.getElementById('wCmp').style.display = t==='pc'?'':'none';
   document.getElementById('wFor').style.display = t==='pc'?'':'none';
@@ -1864,7 +1881,7 @@ async function compartilhar(){
 const INTERVALO_BASE = 5*1000;          // confere a base de 5 em 5 segundos
 const INTERVALO_APP = 60*1000;          // a versão do app, de minuto em minuto
 let ultimoApp = 0;
-const VERSAO_APP = 'app 22/12/2026';
+const VERSAO_APP = 'app 22/12/2026 v3';
 let marcaBase = null, checando = false, esperarBase = 0;
 /* enquanto houver base importada à mão nesta tela, a troca automática não entra em
    cima dela: senão a importação some sozinha segundos depois, sem explicação */
@@ -1888,25 +1905,148 @@ async function marcaRemota(){
 /* Baixa a base publicada e troca na tela. Na primeira consulta a base aberta pode ser a
    mesma (nada a fazer) ou uma guardada, mais velha. Devolve false se, durante o download,
    a pessoa importou uma base: a importada continua na tela. */
-async function trocarPelaBaseNova(primeira){
-  const r = await fetch('dados.js?v='+Date.now(), {cache:'no-store'});
+async function baixarPublicada(commit){
+  const r = await fetch(commit ? doCommit(commit, 'dados.js') : 'dados.js?v='+Date.now(), {cache:'no-store'});
   if(!r.ok) throw new Error('base não baixada');
   const txt = await r.text();
   const novo = JSON.parse(txt.replace(/^\s*window\.DADOS\s*=\s*/,'').replace(/;\s*$/,''));
   if(!novo || !Array.isArray(novo.pc)) throw new Error('base inválida');
-  if(primeira && novo.gerado === DADOS.gerado && novo.hora === DADOS.hora) return !baseLocal;
-  let hist = null;
+  return novo;
+}
+const quando = b => (b.gerado || '') + ' ' + (b.hora || '');
+async function trocarPelaBaseNova(primeira, commit){
+  const novo = await baixarPublicada(commit);
+  /* o carimbo de hora não diz qual base é a mais nova (os relógios dos aparelhos variam, e
+     quem importou antes pode publicar depois); por isso compara o conteúdo */
+  const mesma = quando(novo) === quando(DADOS) && JSON.stringify(novo) === JSON.stringify(DADOS);
+  if(mesma && primeira) return !baseLocal;
+  let hist = null, txtHist = '';
   try{
-    const h = await fetch('historico.js?v='+Date.now(), {cache:'no-store'});
-    if(h.ok) hist = lerHistorico(await h.text());
+    const h = await fetch(commit ? doCommit(commit, 'historico.js') : 'historico.js?v='+Date.now(), {cache:'no-store'});
+    if(h.ok){ txtHist = await h.text(); hist = lerHistorico(txtHist); }
   }catch(e){ /* fica o histórico que já estava */ }
   if(baseLocal) return false;
+  if(mesma && (!hist || JSON.stringify(hist) === JSON.stringify(window.HISTORICO))) return true;
   if(hist) window.HISTORICO = hist;
   DADOS = novo; window.DADOS = novo;
   aplicarBase();
-  mostrarAviso('Base atualizada para '+df(novo.gerado)+'.');
-  notificarSeNovo();
+  if(!mesma){
+    mostrarAviso('Base atualizada para '+df(novo.gerado)+'.');
+    notificarSeNovo();
+  }
+  if(commit){ guardarSemInternet(novo, hist && txtHist); await siteJaVisto(); }
+  else commitBase = null;                      // voltou ao site: o repositório será conferido de novo
   return true;
+}
+
+/* ---------- atualização rápida: direto do repositório ---------- */
+/* Depois de uma publicação, o GitHub leva de meio minuto a dois minutos e meio para pôr os
+   arquivos no site. No repositório eles já estão. Perguntar pelo último commit exige um
+   token, porque sem ele o limite é de 60 perguntas por hora para a rede inteira; com ele,
+   pergunta sem novidade (resposta 304) não gasta limite. Os arquivos de um commit são
+   públicos e lidos sem token. Qualquer falha devolve o aparelho ao caminho do site. */
+const TOKEN_LEITURA = 'monitor_token_leitura';
+let ultimoCommit = null, etagCommit = '', commitBase = null, rapidaPausada = 0, falhasRapida = 0;
+let recusados = new Set(), recusadoEm = 0;
+let publicando = false;                  // o próprio envio não é 'outra pessoa publicou'
+let situacaoRapida = '';
+
+function tokensGuardados(){
+  let leitura = '';
+  try{ leitura = localStorage.getItem(TOKEN_LEITURA) || ''; }catch(e){}
+  return [leitura, lerToken()].filter(Boolean);
+}
+function tokenRapido(){                        // o que o GitHub recusou descansa por uma hora
+  if(recusados.size && Date.now() - recusadoEm > 60*60*1000) recusados.clear();
+  return tokensGuardados().find(t => !recusados.has(t)) || '';
+}
+/* Trocou direto do repositório com o site ainda atrasado: o que o site mostra agora já está
+   visto. Se for preciso voltar a ele, só vale quando ele mudar. */
+async function siteJaVisto(){
+  try{ marcaBase = await comPrazo(marcaRemota(), 5000) || marcaBase; }catch(e){}
+}
+function doCommit(commit, arquivo){
+  const { dono, nome } = repoDoEndereco();
+  return `https://raw.githubusercontent.com/${dono}/${nome}/${commit}/${arquivo}`;
+}
+/* não deixa uma rede que não responde segurar as conferências seguintes */
+const comPrazo = (promessa, ms) => Promise.race([promessa,
+  new Promise((_, desistir) => setTimeout(() => desistir(new Error('sem resposta')), ms))]);
+
+/* o commit mais novo do repositório, ou null quando este aparelho não usa o caminho direto */
+async function commitMaisNovo(){
+  const token = tokenRapido(), { dono, nome } = repoDoEndereco();
+  if(!token || !dono || Date.now() < rapidaPausada) return null;
+  try{
+    const r = await comPrazo(fetch(`https://api.github.com/repos/${dono}/${nome}/commits/HEAD`, { cache:'no-store',
+      headers:{ 'Authorization':'Bearer ' + token, 'Accept':'application/vnd.github.sha',
+                ...(etagCommit ? { 'If-None-Match': etagCommit } : {}) } }), 8000);
+    if(r.status === 304 && ultimoCommit){ mostrarRapida('ligada'); return ultimoCommit; }
+    if(r.status === 401){ recusados.add(token); recusadoEm = Date.now(); etagCommit = ''; mostrarRapida(); return null; }
+    if(!r.ok) throw Object.assign(new Error('resposta ' + r.status), { status:r.status });
+    const sha = (await r.text()).trim();
+    if(!/^[0-9a-f]{40}$/.test(sha)) throw new Error('resposta estranha');
+    ultimoCommit = sha; etagCommit = r.headers.get('etag') || '';
+    mostrarRapida('ligada');
+    return sha;
+  }catch(e){
+    falhouRapida();
+    return null;
+  }
+}
+/* uma falha solta não desliga nada: tenta de novo na conferência seguinte. Da terceira
+   seguida em diante, descansa um minuto, depois dois, até cinco. */
+function falhouRapida(){
+  falhasRapida++; etagCommit = '';
+  if(falhasRapida < 3) return;
+  rapidaPausada = Date.now() + Math.min(falhasRapida - 2, 5)*60*1000;
+  mostrarRapida('falhou');
+}
+/* a base trocada direto do repositório também passa a valer para abrir sem internet */
+async function guardarSemInternet(base, txtHist){
+  try{
+    const js = { headers:{ 'Content-Type':'application/javascript; charset=utf-8' } };
+    for(const nome of (await caches.keys()).filter(k => k.startsWith('monitor-compras'))){
+      const c = await caches.open(nome);
+      await c.put('dados.js', new Response('window.DADOS=' + JSON.stringify(base) + ';\n', js));
+      if(txtHist) await c.put('historico.js', new Response(txtHist, js));
+    }
+  }catch(e){ /* sem cache, a base nova vem na próxima abertura com rede */ }
+}
+
+function mostrarRapida(situacao){
+  if(situacao) situacaoRapida = situacao;
+  const el = document.getElementById('rapidaSituacao');
+  if(!el) return;
+  let proprio = '';
+  try{ proprio = localStorage.getItem(TOKEN_LEITURA) || ''; }catch(e){}
+  const textos = {
+    ligada: '<b>Ligada.</b> Este aparelho troca de base segundos depois da publicação.',
+    recusado: '<b>O GitHub recusou o token.</b> Confira se copiou inteiro e se ainda é válido. Enquanto isso, a base chega pelo site, como antes.',
+    falhou: '<b>Não consegui falar com o repositório agora.</b> A base chega pelo site, como antes, e tento de novo em alguns minutos.'
+  };
+  document.getElementById('rapida').style.display = repoDoEndereco().dono ? '' : 'none';
+  const texto = !tokensGuardados().length ? '<b>Desligada.</b> Este aparelho espera o site, que leva em geral menos de um minuto.'
+    : !tokenRapido() ? textos.recusado
+    : textos[situacaoRapida] || 'Conferindo…';
+  if(el.dataset.texto !== texto){ el.dataset.texto = texto; el.innerHTML = texto; }
+  document.getElementById('rapidaDesligar').style.display = proprio ? '' : 'none';
+}
+function ligarRapida(){
+  const campo = document.getElementById('tokenLeitura'), t = campo.value.trim();
+  if(!t) return;
+  try{ localStorage.setItem(TOKEN_LEITURA, t); }catch(e){}
+  campo.value = '';
+  recomecarRapida();
+}
+function desligarRapida(){
+  try{ localStorage.removeItem(TOKEN_LEITURA); }catch(e){}
+  recomecarRapida();
+}
+function recomecarRapida(){
+  rapidaPausada = 0; falhasRapida = 0; recusados.clear(); etagCommit = ''; ultimoCommit = null; situacaoRapida = '';
+  mostrarRapida();
+  verificarBase();
 }
 
 /* ---------- aplicar a base que está em DADOS ---------- */
@@ -1970,17 +2110,22 @@ async function lerPulso(){
 }
 
 async function verificarBase(){
-  if(!/^https?:/.test(location.protocol) || checando) return;
+  if(!/^https?:/.test(location.protocol) || checando || publicando) return;
   if(document.hidden) return;            // aba escondida não fica consultando à toa
   if(navigator.onLine === false) return; // sem rede, nem tenta
   checando = true;
   try{
     if(Date.now() - ultimoApp > INTERVALO_APP){ ultimoApp = Date.now(); verificarApp(); lerPulso(); }
-    const marca = await marcaRemota();
-    if(marca && marca !== marcaBase){
-      const primeira = marcaBase === null;
+    const commit = await commitMaisNovo();
+    if(commit && commit === commitBase) falhasRapida = 0;
+    const marca = commit || await marcaRemota();
+    if(publicando) return;
+    const conhecida = commit ? commitBase : marcaBase;
+    const anotar = () => { if(commit) commitBase = marca; else marcaBase = marca; };
+    if(marca && marca !== conhecida){
+      const primeira = conhecida === null;
       if(baseLocal){
-        marcaBase = marca;
+        anotar();
         if(!primeira && !avisouPublicada){
           avisouPublicada = true;
           mostrarAviso('Outra pessoa publicou uma base nova. A que você importou continua na tela; recarregue a página para ver a publicada.');
@@ -1988,7 +2133,10 @@ async function verificarBase(){
       } else if(Date.now() >= esperarBase){
         /* a marca só vale depois da troca: se o download falhar, tenta de novo em 30 s */
         esperarBase = Date.now() + 30000;
-        if(await trocarPelaBaseNova(primeira)) marcaBase = marca;
+        try{
+          if(await comPrazo(trocarPelaBaseNova(primeira, commit), commit ? 20000 : 60000)) anotar();
+          if(commit) falhasRapida = 0;
+        }catch(e){ if(commit) falhouRapida(); else throw e; }
         esperarBase = 0;
       }
     }
@@ -2194,6 +2342,7 @@ async function converterArquivos(arquivos, aviso){
                    zf(txt(g('Armazem Pad.')), 2), null];
         if(!(chave in parm) || v[0] > parm[chave][0]) parm[chave] = v;
       });
+      if(!n) throw new Error(arquivos.pp.name + ' não tem nenhuma linha');
       npp = n;
     });
   } else {
@@ -2208,11 +2357,13 @@ async function converterArquivos(arquivos, aviso){
     const porArmazem = {}, geral = {};
     for(const arq of arquivos.saldo){
       await passo('Lendo ' + arq.name + '…', async () => {
+        let aproveitadas = 0;
         await lerLinhas(arq, ['Filial','Produto'], (l, c) => {
           const colSaldo = COLS_SALDO.find(n => n in c);
           if(!colSaldo) return;
           const cod = zf(l[c['Produto']], 9);
           if(!cod) return;
+          aproveitadas++;
           const fil = zf(l[c['Filial']], 6), chave = fil + '|' + cod;
           const saldo = nz(l[c[colSaldo]]);
           const arm = 'Armazem' in c ? Math.round(nz(l[c['Armazem']])) : 1;
@@ -2223,6 +2374,7 @@ async function converterArquivos(arquivos, aviso){
             if(d) descSB2[chave] = d;
           }
         });
+        if(!aproveitadas) throw new Error(arq.name + ' não tem nenhuma linha com saldo');
       });
     }
     Object.keys(parm).forEach(k => {
@@ -2445,6 +2597,37 @@ function avisoImp(texto, classe){
 
 let baseImportada = null;
 
+/* ---------- base importada mais velha que a publicada ---------- */
+/* O carimbo não serve para comparar: planilha velha importada hoje sai com a data de hoje.
+   O que denuncia é o documento mais novo de cada planilha. Emissão depois da geração é
+   erro de digitação e não conta. */
+let ultimaPublicada = null, velhaAvisada = false;
+
+function emissaoMaisNova(base, t){
+  const i = base[t + '_cols'].indexOf('emissao');
+  return base[t].reduce((m, l) => l[i] && l[i] <= base.gerado && l[i] > m ? l[i] : m, '');
+}
+/* devolve o aviso, ou vazio quando a base não é mais velha */
+async function avisoBaseVelha(nova){
+  let publicada = null;
+  if(/^https?:/.test(location.protocol)) try{
+    publicada = await comPrazo(commitMaisNovo().then(baixarPublicada), 12000);
+  }catch(e){ /* vale a que estava na tela */ }
+  publicada = publicada || ultimaPublicada;
+  if(!publicada) return '';
+  const linhas = [['pc','Pedidos'], ['sc','Solicitações']].map(([t, nome]) => {
+    const daqui = emissaoMaisNova(nova, t), la = emissaoMaisNova(publicada, t);
+    return daqui < la ? `<li>${nome}: o mais recente aqui é de ${daqui ? df(daqui) : 'data nenhuma'}; na publicada, de ${df(la)}</li>` : '';
+  }).join('');
+  return linhas && `<b>Atenção: esta base parece mais velha que a publicada.</b><ul>${linhas}</ul>
+    Confira se exportou a planilha certa antes de publicar.`;
+}
+function marcarVelha(texto){
+  velhaAvisada = !!texto;
+  if(texto) avisoImp(texto, 'erro');
+  document.getElementById('btPublicar').textContent = velhaAvisada ? 'Publicar mesmo assim' : 'Publicar para todos';
+}
+
 async function processarArquivos(){
   const bt = document.getElementById('btProcessar');
   document.getElementById('impStatus').innerHTML = '';
@@ -2455,10 +2638,11 @@ async function processarArquivos(){
     const antes = DADOS.gerado;
     const nova = await converterArquivos(arquivosEscolhidos, t => avisoImp(esc(t)));
 
+    if(!baseLocal) ultimaPublicada = DADOS;
     DADOS = nova; window.DADOS = nova;
     baseImportada = nova;
     baseLocal = true; avisouPublicada = false;
-    aplicarBase();
+    aplicarBase(); baseAtual();
 
     const venc = PC.filter(r => r.atraso > 0).length;
     const par30 = SC.filter(r => r.idade > 30).length;
@@ -2472,6 +2656,7 @@ async function processarArquivos(){
     document.getElementById('btBaixarBase').style.display = '';
     document.getElementById('publica').style.display = '';
     prepararPublicacao();
+    marcarVelha(await avisoBaseVelha(nova));
   }catch(e){
     avisoImp('<b>Não deu para carregar.</b> ' + esc(e && e.message ? e.message : e), 'erro');
   }finally{
@@ -2513,12 +2698,14 @@ function lerToken(){
 function guardarToken(t, lembrar){
   tokenMemoria = t;
   try{ if(lembrar) localStorage.setItem(TOKEN_CHAVE, t); else localStorage.removeItem(TOKEN_CHAVE); }catch(e){}
+  recusados.delete(t);
 }
 function esquecerToken(){
   tokenMemoria = null;
   try{ localStorage.removeItem(TOKEN_CHAVE); }catch(e){}
   document.getElementById('tokenGit').value = '';
   avisoImp('Token esquecido neste aparelho.');
+  recomecarRapida();
 }
 
 /* dono e nome do repositório deduzidos do próprio endereço */
@@ -2537,15 +2724,16 @@ const base64De = texto => {
 };
 
 async function chamarGitHub(caminho, opcoes, token){
-  const r = await fetch('https://api.github.com' + caminho, {
+  const r = await comPrazo(fetch('https://api.github.com' + caminho, {
     ...opcoes,
     headers: { 'Accept':'application/vnd.github+json', 'Authorization':'Bearer ' + token,
                'X-GitHub-Api-Version':'2022-11-28', ...(opcoes.headers || {}) }
-  });
-  if(r.status === 401) throw new Error('token recusado: confira se copiou inteiro e se ainda é válido');
-  if(r.status === 403) throw new Error('token sem permissão de escrita neste repositório');
-  if(r.status === 404) throw new Error('repositório ou arquivo não encontrado: confira dono, nome e se o token enxerga este repositório');
-  if(!r.ok && r.status !== 409) throw new Error('o GitHub respondeu ' + r.status + ' ' + r.statusText);
+  }), 90000);
+  const falha = texto => Object.assign(new Error(texto), { status:r.status });
+  if(r.status === 401) throw falha('token recusado: confira se copiou inteiro e se ainda é válido');
+  if(r.status === 403) throw falha('token sem permissão de escrita neste repositório');
+  if(r.status === 404) throw falha('repositório ou arquivo não encontrado: confira dono, nome e se o token enxerga este repositório');
+  if(!r.ok && r.status !== 409) throw falha('o GitHub respondeu ' + r.status + ' ' + r.statusText);
   return r;
 }
 
@@ -2569,9 +2757,9 @@ async function enviarArquivo(dono, nome, arquivo, conteudo, token, mensagem, sha
 
 /* o histórico que está no GitHub agora, com a versão dele. Sem conseguir ler, dá erro:
    publicar por cima às cegas apagaria os dias que este aparelho não conhece */
-async function lerHistoricoPublicado(dono, nome, token){
-  const r = await fetch(`https://api.github.com/repos/${dono}/${nome}/contents/historico.js?ref=HEAD`, { cache:'no-store',
-    headers:{ 'Authorization':'Bearer ' + token, 'Accept':'application/vnd.github+json' } });
+async function lerHistoricoPublicado(dono, nome, token, ref = 'HEAD'){
+  const r = await comPrazo(fetch(`https://api.github.com/repos/${dono}/${nome}/contents/historico.js?ref=${ref}`, { cache:'no-store',
+    headers:{ 'Authorization':'Bearer ' + token, 'Accept':'application/vnd.github+json' } }), 30000);
   if(r.status === 404) return { sha:null, dias:[] };
   if(r.status === 401) throw new Error('token recusado: confira se copiou inteiro e se ainda é válido');
   if(!r.ok) throw new Error('não consegui ler o histórico publicado (o GitHub respondeu ' + r.status + ')');
@@ -2622,6 +2810,71 @@ function historicoAtualizado(publicado){
   return [...dias.values()].sort((a,b) => a.data < b.data ? -1 : 1).slice(-120);
 }
 
+/* Base e histórico num commit só: menos idas ao GitHub, uma publicação do site em vez de
+   duas, e nenhum aparelho vê a base nova com o histórico antigo. Só mexe no ramo no último
+   passo; se alguém publicou no meio, refaz em cima do que a pessoa publicou.
+   Devolve { commit, hist }. O erro traz mexeu:true se o ramo pode já ter mudado. */
+async function publicarDeUmaVez(dono, nome, token, mensagem){
+  const pedir = async (caminho, metodo, corpo) => {
+    const r = await chamarGitHub(`/repos/${dono}/${nome}${caminho}`, metodo
+      ? { method:metodo, body:JSON.stringify(corpo) } : { cache:'no-store' }, token);
+    if(!r.ok) throw Object.assign(new Error('o GitHub respondeu ' + r.status), { status:r.status });
+    return r.json();
+  };
+  const [repo, base] = await Promise.all([ pedir(''),
+    pedir('/git/blobs', 'POST', { content: base64De('window.DADOS=' + JSON.stringify(baseImportada) + ';\n'), encoding:'base64' }) ]);
+  const ramo = 'heads/' + repo.default_branch;
+
+  for(let vez = 1; ; vez++){
+    const pai = (await pedir('/git/ref/' + ramo)).object.sha;
+    const [comum, publicado] = await Promise.all([ pedir('/git/commits/' + pai), lerHistoricoPublicado(dono, nome, token, pai) ]);
+    const hist = historicoAtualizado(publicado.dias);
+    const arvore = await pedir('/git/trees', 'POST', { base_tree: comum.tree.sha, tree: [
+      { path:'dados.js', mode:'100644', type:'blob', sha: base.sha },
+      { path:'historico.js', mode:'100644', type:'blob', content:'window.HISTORICO=' + JSON.stringify(hist) + ';\n' } ] });
+    const novo = await pedir('/git/commits', 'POST', { message: mensagem, tree: arvore.sha, parents:[pai] });
+    try{
+      await pedir('/git/refs/' + ramo, 'PATCH', { sha: novo.sha, force:false });
+      return { commit: novo.sha, hist };
+    }catch(e){
+      if((e.status === 422 || e.status === 409) && vez < 4) continue;      // alguém publicou no meio
+      if(e.status === 422 || e.status === 409) throw Object.assign(new Error('alguém publicou ao mesmo tempo; tente de novo'), { mexeu:true });
+      if(!e.status){                           // sem resposta: pode ter entrado; pergunta antes de dizer que falhou
+        let agora = '';
+        try{ agora = (await pedir('/git/ref/' + ramo)).object.sha; }catch(x){}
+        if(agora === novo.sha) return { commit: novo.sha, hist };
+        throw new Error('a conexão caiu no fim do envio. Espere um minuto e veja se a base entrou antes de publicar de novo');
+      }
+      throw e;
+    }
+  }
+}
+
+/* o caminho antigo, um arquivo por vez, para quando o envio único não for aceito */
+async function publicarEmPartes(dono, nome, token, carimbo){
+  /* lido antes de enviar qualquer coisa: se não der, nada muda no GitHub */
+  let publicado = await lerHistoricoPublicado(dono, nome, token);
+
+  avisoImp('Enviando o dados.js…');
+  await enviarArquivo(dono, nome, 'dados.js',
+    'window.DADOS=' + JSON.stringify(baseImportada) + ';\n', token, 'atualiza base ' + carimbo);
+
+  avisoImp('Enviando o histórico…');
+  let hist;
+  const enviarHistorico = () => {
+    hist = historicoAtualizado(publicado.dias);
+    return enviarArquivo(dono, nome, 'historico.js',
+      'window.HISTORICO=' + JSON.stringify(hist) + ';\n', token, 'retrato de ' + carimbo, publicado.sha);
+  };
+  try{ await enviarHistorico(); }
+  catch(e){
+    if(!e.conflito) throw e;                 // mudou enquanto enviava: lê de novo e une outra vez
+    publicado = await lerHistoricoPublicado(dono, nome, token);
+    await enviarHistorico();
+  }
+  return { commit:null, hist };
+}
+
 async function publicarParaTodos(){
   if(!baseImportada){ avisoImp('Carregue os arquivos primeiro.', 'erro'); return; }
   const token = document.getElementById('tokenGit').value.trim() || lerToken();
@@ -2632,40 +2885,37 @@ async function publicarParaTodos(){
 
   const bt = document.getElementById('btPublicar');
   bt.disabled = true; bt.textContent = 'Publicando…';
+  publicando = true;
   try{
+    if(!velhaAvisada){                         // alguém pode ter publicado depois da importação
+      const velha = await avisoBaseVelha(baseImportada);
+      if(velha){ marcarVelha(velha); return; }
+    }
     guardarToken(token, document.getElementById('lembrarToken').checked);
     const carimbo = df(DADOS.gerado) + (DADOS.hora ? ' ' + DADOS.hora : '');
 
-    /* lido antes de enviar qualquer coisa: se não der, nada muda no GitHub */
-    let publicado = await lerHistoricoPublicado(dono, nome, token);
+    avisoImp('Enviando a base e o histórico…');
+    let feito = null;
+    try{ feito = await publicarDeUmaVez(dono, nome, token, 'atualiza base ' + carimbo); }
+    catch(e){ if(!e.status || e.status === 401 || e.mexeu) throw e; }   // recusou: tenta um arquivo de cada vez
 
-    avisoImp('Enviando o dados.js…');
-    await enviarArquivo(dono, nome, 'dados.js',
-      'window.DADOS=' + JSON.stringify(baseImportada) + ';\n', token, 'atualiza base ' + carimbo);
+    if(!feito) feito = await publicarEmPartes(dono, nome, token, carimbo);
+    window.HISTORICO = feito.hist;
+    /* esta tela já mostra o que publicou: não precisa baixar de volta */
+    if(feito.commit){ ultimoCommit = commitBase = feito.commit; etagCommit = ''; }
+    await siteJaVisto();
+    esperarBase = Date.now() + 20000;         // o GitHub pode responder com o commit anterior por instantes
+    guardarSemInternet(baseImportada, 'window.HISTORICO=' + JSON.stringify(feito.hist) + ';\n');
 
-    avisoImp('Enviando o histórico…');
-    let hist;
-    const enviarHistorico = () => {
-      hist = historicoAtualizado(publicado.dias);
-      return enviarArquivo(dono, nome, 'historico.js',
-        'window.HISTORICO=' + JSON.stringify(hist) + ';\n', token, 'retrato de ' + carimbo, publicado.sha);
-    };
-    try{ await enviarHistorico(); }
-    catch(e){
-      if(!e.conflito) throw e;                 // mudou enquanto enviava: lê de novo e une outra vez
-      publicado = await lerHistoricoPublicado(dono, nome, token);
-      await enviarHistorico();
-    }
-    window.HISTORICO = hist;
-
-    baseLocal = false; avisouPublicada = false;
-    avisoImp('<b>Publicado para todos.</b> O GitHub leva de trinta segundos a dois minutos para ' +
-             'servir o arquivo novo; depois disso, cada aparelho troca de base sozinho em segundos.', 'fim');
+    baseLocal = false; avisouPublicada = false; velhaAvisada = false;
+    avisoImp('<b>Publicado para todos.</b> Os aparelhos com a atualização rápida ligada trocam ' +
+             'de base em segundos. Os outros esperam o site do GitHub, em geral menos de um minuto.', 'fim');
   }catch(e){
     avisoImp('<b>Não deu para publicar.</b> ' + esc(e && e.message ? e.message : e) +
              '<br>A base continua trocada neste aparelho. Se preferir, use o Baixar dados.js.', 'erro');
   }finally{
-    bt.disabled = false; bt.textContent = 'Publicar para todos';
+    publicando = false;
+    bt.disabled = false; bt.textContent = velhaAvisada ? 'Publicar mesmo assim' : 'Publicar para todos';
   }
 }
 
