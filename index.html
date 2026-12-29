@@ -552,7 +552,7 @@ tbody tr:hover .sev{width:7px}
     <label class="solta" for="arquivos">
       <input type="file" id="arquivos" multiple accept=".xlsx,.xlsm,.xls" onchange="escolherArquivos(this)">
       <b>Escolher arquivos</b>
-      <span class="code">mata121, mata110, PROD_EM_PP, SALDO_FISICO, SB1, CENTRO_DE_CUSTO, CLASSE_DE_VALOR</span>
+      <span class="code">mata121, mata110, SBZ, SALDO_FISICO, SB1, CENTRO_DE_CUSTO, CLASSE_DE_VALOR</span>
       <span class="code">o SB1 é grande: no celular, prefira deixá-lo de fora</span>
     </label>
     <div id="listaArquivos"></div>
@@ -2293,7 +2293,7 @@ const grupoDe = fil => String(fil).slice(0, 2);
 const RECONHECE = [
   { chave:'pc',     teste:/^mata121/i,   rotulo:'pedidos de compra' },
   { chave:'sc',     teste:/^mata110/i,   rotulo:'solicitações de compra' },
-  { chave:'pp',     teste:/^prod[_ ]?em[_ ]?pp/i, rotulo:'ponto de pedido' },
+  { chave:'pp',     teste:/^sbz/i,       rotulo:'SBZ' },
   { chave:'saldo',  teste:/^saldo/i,     rotulo:'saldo em estoque', varios:true },
   { chave:'sb1',    teste:/^sb1/i,       rotulo:'cadastro de produtos' },
   { chave:'centro', teste:/^centro/i,    rotulo:'centros de custo' },
@@ -2328,7 +2328,7 @@ async function converterArquivos(arquivos, aviso){
   /* ponto de pedido: sem o arquivo, mantém o cadastro que já está na base */
   let parm = {}, npp = DADOS.npp || 0;
   if(arquivos.pp){
-    await passo('Lendo o ponto de pedido…', async () => {
+    await passo('Lendo o SBZ…', async () => {
       let n = 0;
       await lerLinhas(arquivos.pp, ['Filial','Codigo','Ponto Pedido'], (l, c) => {
         const cod = zf(l[c['Codigo']], 9);
@@ -2347,7 +2347,7 @@ async function converterArquivos(arquivos, aviso){
     });
   } else {
     parm = JSON.parse(JSON.stringify(DADOS.parm || {}));
-    aviso('Sem o arquivo de ponto de pedido: mantendo o cadastro atual.');
+    aviso('Sem o arquivo SBZ: mantendo o cadastro atual.');
   }
 
   /* saldo em estoque */

@@ -2,7 +2,7 @@
 Vigia da pasta 'dados': publica a base sozinho quando os arquivos do Protheus mudam.
 
 Deixe este programa rodando em uma janela no seu computador. Sempre que você salvar
-uma exportação nova em dados/ (substituindo mata121.xlsx, mata110.xlsx ou PROD_EM_PP.xlsx),
+uma exportação nova em dados/ (substituindo mata121.xlsx, mata110.xlsx ou SBZ.xlsx),
 ele espera o arquivo terminar de copiar, gera o dados.js, faz o commit e o push.
 Os aparelhos com o monitor aberto trocam de base em poucos minutos, sem ninguém mexer.
 
@@ -18,7 +18,7 @@ import verificar
 
 BASE = Path(__file__).parent
 ENTRADA = BASE / "dados"
-INICIOS = ["mata121", "mata110", "PROD_EM_PP", "SALDO", "SB1", "CENTRO", "CLASSE"]
+INICIOS = ["mata121", "mata110", "SBZ", "SALDO", "SB1", "CENTRO", "CLASSE"]
 PLANILHAS = (".xlsx", ".xlsm", ".xls")
 
 INTERVALO = 2           # de quantos em quantos segundos olha a pasta
@@ -89,7 +89,7 @@ def main():
             log("O que existe la dentro: " + ", ".join(presentes))
         else:
             log("A pasta esta vazia.")
-        log("Esperados: mata121, mata110, PROD_EM_PP e os arquivos SALDO.")
+        log("Esperados: mata121, mata110, SBZ e os arquivos SALDO.")
         log("Se os seus arquivos estao em outra pasta 'monitor', rode o sincronizar.bat que fica la.")
     else:
         for nome, tamanho, _ in anterior:

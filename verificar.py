@@ -38,7 +38,7 @@ LOG = BASE / "publicacao.log"
 TRAVA = BASE / ".git" / "monitor.trava"
 JUNCAO = BASE / ".git" / "monitor.juncao"      # commit do GitHub que este programa está juntando
 
-INICIOS = ["mata121", "mata110", "PROD_EM_PP", "SALDO", "SB1", "CENTRO", "CLASSE"]
+INICIOS = ["mata121", "mata110", "SBZ", "SALDO", "SB1", "CENTRO", "CLASSE"]
 PLANILHAS = (".xlsx", ".xlsm", ".xls")
 ESPERA_COPIA = 3          # segundos para conferir se o arquivo parou de mudar
 INTERVALO_MAXIMO = 2      # a tarefa já agendada pede 5; olhar a pasta não custa nada

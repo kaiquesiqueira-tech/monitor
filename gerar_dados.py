@@ -5,7 +5,7 @@ Como usar:
     1) Exporte os três browses para Excel e salve na pasta ./dados com estes nomes:
          dados/mata110.xlsx      -> Solicitações de compra em aberto
          dados/mata121.xlsx      -> Pedidos de compra em aberto
-         dados/PROD_EM_PP.xlsx   -> SBZ, produtos com ponto de pedido
+         dados/SBZ.xlsx          -> SBZ, produtos com ponto de pedido
     2) pip install pandas openpyxl
     3) python gerar_dados.py
     4) commit e push. O site atualiza sozinho.
@@ -91,7 +91,7 @@ def parar_se_faltar_saldo(parm, saldos):
 
 ARQ_SC = achar("mata110")
 ARQ_PC = achar("mata121")
-ARQ_PP = achar("PROD_EM_PP")
+ARQ_PP = achar("SBZ")
 ARQ_SALDO = achar_todos("SALDO")
 ARQ_CCUSTO = achar_todos("CENTRO")
 ARQ_CLASSE = achar_todos("CLASSE")
@@ -100,7 +100,7 @@ ARQ_SB1 = achar_todos("SB1")
 
 def conferir_arquivos():
     faltando = [nome for nome, arq in
-                (("mata110", ARQ_SC), ("mata121", ARQ_PC), ("PROD_EM_PP", ARQ_PP),
+                (("mata110", ARQ_SC), ("mata121", ARQ_PC), ("SBZ", ARQ_PP),
                  ("SALDO", ARQ_SALDO or None))
                 if arq is None]
     if faltando:
@@ -108,7 +108,7 @@ def conferir_arquivos():
             tem = [a.name for a in sorted(ENTRADA.iterdir()) if a.is_file()]
             print("O que existe la: " + (", ".join(tem) if tem else "nada"))
         parar("Falta na pasta dados: " + ", ".join(faltando), "Exporte do Protheus e salve nessa pasta.")
-    for rotulo, arq in (("pedidos", ARQ_PC), ("solicitacoes", ARQ_SC), ("ponto de pedido", ARQ_PP)):
+    for rotulo, arq in (("pedidos", ARQ_PC), ("solicitacoes", ARQ_SC), ("SBZ", ARQ_PP)):
         print(f"  {rotulo}: {arq.name}")
     for arq in ARQ_SALDO:
         print(f"  saldo em estoque: {arq.name}")
@@ -270,7 +270,7 @@ def ler_parametros_bruto():
 
 
 def ler_parametros_da_planilha():
-    df = abrir_planilha(ARQ_PP, ["Filial", "Codigo", "Ponto Pedido"], "ponto de pedido")
+    df = abrir_planilha(ARQ_PP, ["Filial", "Codigo", "Ponto Pedido"], "SBZ")
     if df is None:
         return None
     df = df.dropna(subset=["Codigo"]).copy()

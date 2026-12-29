@@ -10,7 +10,7 @@ echo.
 set FALTA=0
 if not exist "dados\mata121.xlsx" (echo  [x] falta dados\mata121.xlsx & set FALTA=1) else (echo  [ok] dados\mata121.xlsx)
 if not exist "dados\mata110.xlsx" (echo  [x] falta dados\mata110.xlsx & set FALTA=1) else (echo  [ok] dados\mata110.xlsx)
-if not exist "dados\PROD_EM_PP.xlsx" (echo  [x] falta dados\PROD_EM_PP.xlsx & set FALTA=1) else (echo  [ok] dados\PROD_EM_PP.xlsx)
+if not exist "dados\SBZ.xlsx" (echo  [x] falta dados\SBZ.xlsx & set FALTA=1) else (echo  [ok] dados\SBZ.xlsx)
 if not exist "dados\SALDO*.xls*" (echo  [x] falta dados\SALDO*.xlsx & set FALTA=1) else (for /f "delims=" %%s in ('dir /b "dados\SALDO*.xls*"') do echo  [ok] dados\%%s)
 if "%FALTA%"=="1" goto faltando
 

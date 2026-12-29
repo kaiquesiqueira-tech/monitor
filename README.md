@@ -65,7 +65,7 @@ Alternativa para quem prefere linha de comando, ou para deixar automatizado:
 1. No Protheus, exporte os três browses para Excel e salve em `dados/` com estes nomes:
    - `dados/mata110.xlsx` — solicitações de compra em aberto
    - `dados/mata121.xlsx` — pedidos de compra em aberto
-   - `dados/PROD_EM_PP.xlsx` — SBZ, produtos com ponto de pedido
+   - `dados/SBZ.xlsx` — SBZ, produtos com ponto de pedido
    - `dados/SALDO_FISICO_02.xlsx` e `dados/SALDO_FISICO_10.xlsx` — SB2, saldo em estoque
      (qualquer arquivo começando com `SALDO` é lido; são dois porque as filiais estão
      em grupos diferentes no Protheus)
